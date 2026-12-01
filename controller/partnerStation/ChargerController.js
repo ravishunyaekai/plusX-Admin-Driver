@@ -37,7 +37,7 @@ export const chargerList = asyncHandler(async (req, resp) => {
         joinCondition: 'pc.station_id = ps.station_id AND ps.status = 1',
         columns: `pc.charger_id, pc.station_id, ps.station_name, ps.station_type,
             pc.charging_type, pc.charger_type, pc.rated_power_kw, pc.connector_type, pc.connector_count,
-            pc.charger_status, pc.online`,
+            pc.charger_status, pc.charger_status AS status, pc.online`,
         sortColumn: 'pc.id',
         sortOrder: 'DESC',
         page_no,
@@ -72,7 +72,7 @@ export const chargerDetails = asyncHandler(async (req, resp) => {
     const charger = await queryDB(`
         SELECT
             pc.charger_id, pc.station_id, ps.station_name, pc.rated_power_kw, pc.charging_type,
-            pc.unit_price_aed, pc.charging_mode, pc.manufacturer, pc.model, pc.serial_number,
+            pc.unit_price, pc.charging_mode, pc.manufacturer, pc.model, pc.serial_number,
             pc.charger_type, pc.connector_type, pc.connector_count, pc.input_supply,
             pc.max_output_voltage_v, ${formatDateInQuery(['pc.installation_date'])},
             pc.sim_iccid, pc.imei, pc.charger_status, pc.online, pc.status,

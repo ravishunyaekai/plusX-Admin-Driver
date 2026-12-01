@@ -40,7 +40,12 @@ export const authenticateAdmin = async (req, resp, next) => {
         return resp.status(403).json({ status : 403, message: "Unauthorized access" });
     }
     try {
-        const [rows] = await db.execute("SELECT * FROM users WHERE id = ? AND email = ? AND status = 1", [userId, email]);
+        // Partner customer add/edit send the customer address in `email`.
+        // Match the admin by userId so that field is not compared to users.email.
+        const partnerCustomerWrite = /partner-customer-(add|edit)/.test(req.originalUrl || '');
+        const [rows] = partnerCustomerWrite
+            ? await db.execute("SELECT * FROM users WHERE id = ? AND status = 1", [userId])
+            : await db.execute("SELECT * FROM users WHERE id = ? AND email = ? AND status = 1", [userId, email]);
 
         if (rows.length === 0) {
             return resp.json({ status : 403, message: "Unauthorized access or invalid user status" });

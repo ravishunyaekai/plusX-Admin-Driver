@@ -1,3 +1,4 @@
+import generateUniqueId from 'generate-unique-id';
 import db from '../../config/db.js';
 import { mergeParam, formatDateTimeInQuery, asyncHandler } from '../../utils.js';
 import validateFields from '../../validation.js';
@@ -23,6 +24,172 @@ const CHARGER_MAP_TABLE = 'partner_customer_charger_map';
 const VEHICLE_TABLE = 'partner_customer_vehicles';
 
 const isBlank = (value) => value === undefined || value === null || String(value).trim() === '';
+
+const PARTNER_ADDED_FROM = 'Partner Charger';
+
+const customerProfileReady = (fields) => !isBlank(fields.customer_name)
+    && !isBlank(fields.mobile_number)
+    && !isBlank(fields.email)
+    && !isBlank(fields.emirates);
+
+const resolveVehicleEmiratesCode = async (input) => {
+    if (isBlank(input)) return null;
+    const value = String(input).trim();
+    const location = await queryDB(
+        `SELECT plat_code FROM locations
+         WHERE location_id = ? OR location_name = ? OR plat_code = ?
+         LIMIT 1`,
+        [value, value, value]
+    );
+    return location?.plat_code || value;
+};
+
+/** App login account. Reuse the rider for this mobile when the email matches. */
+const findOrCreateRiderForCustomer = async (fields) => {
+    const mobile = fields.mobile_number;
+    const riderEmail = String(fields.email).trim();
+    const existing = await queryDB(
+        `SELECT rider_id, rider_email FROM riders WHERE rider_mobile = ? LIMIT 1`,
+        [mobile]
+    );
+
+    const emailTaken = await queryDB(
+        `SELECT rider_id FROM riders WHERE rider_email = ? AND rider_id != ? LIMIT 1`,
+        [riderEmail, existing?.rider_id || '']
+    );
+    if (emailTaken?.rider_id) return { emailConflict: true };
+
+    if (existing?.rider_id) {
+        const existingEmail = String(existing.rider_email || '').trim();
+        if (existingEmail && existingEmail.toLowerCase() !== riderEmail.toLowerCase()) {
+            return { mobileConflict: true };
+        }
+        if (!existingEmail) {
+            await updateRecord('riders', {
+                rider_email: riderEmail,
+                country_code: fields.country_code || '+971',
+                emirates: fields.emirates,
+            }, ['rider_id'], [existing.rider_id]);
+        }
+        return { rider_id: existing.rider_id, isNewRider: false };
+    }
+
+    const nameParts = String(fields.customer_name).trim().split(/\s+/).filter(Boolean);
+    const firstName = nameParts[0] || 'Customer';
+    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+
+    try {
+        const insert = await insertRecord('riders', [
+            'rider_id', 'rider_name', 'last_name', 'rider_email', 'country_code',
+            'rider_mobile', 'emirates', 'status', 'added_from',
+        ], [
+            'ER', firstName, lastName, riderEmail, fields.country_code || '+971',
+            mobile, fields.emirates, 0, PARTNER_ADDED_FROM,
+        ]);
+        if (!insert?.insertId) {
+            return { failed: true };
+        }
+        const riderId = `ER${String(insert.insertId).padStart(4, '0')}`;
+        await updateRecord('riders', { rider_id: riderId }, ['id'], [insert.insertId]);
+        return { rider_id: riderId, isNewRider: true };
+    } catch (error) {
+        const raced = await queryDB(
+            `SELECT rider_id, rider_email FROM riders WHERE rider_mobile = ? LIMIT 1`,
+            [mobile]
+        );
+        if (raced?.rider_id) {
+            const racedEmail = String(raced.rider_email || '').trim();
+            if (racedEmail && racedEmail.toLowerCase() !== riderEmail.toLowerCase()) {
+                return { mobileConflict: true };
+            }
+            return { rider_id: raced.rider_id, isNewRider: false };
+        }
+        throw error;
+    }
+};
+
+const upsertRiderVehicle = async (rider_id, vehicle, setAsDefault) => {
+    const emiratesCode = await resolveVehicleEmiratesCode(vehicle.vehicle_emirates);
+    let vehicleId = vehicle.vehicle_id ? String(vehicle.vehicle_id).trim() : '';
+
+    if (vehicleId) {
+        const owned = await queryDB(
+            `SELECT vehicle_id FROM riders_vehicles WHERE vehicle_id = ? AND rider_id = ? LIMIT 1`,
+            [vehicleId, rider_id]
+        );
+        if (!owned?.vehicle_id) vehicleId = '';
+    }
+
+    if (!vehicleId && emiratesCode && vehicle.vehicle_code && vehicle.vehicle_number) {
+        const byPlate = await queryDB(
+            `SELECT vehicle_id FROM riders_vehicles
+             WHERE rider_id = ? AND emirates = ? AND vehicle_code = ? AND vehicle_number = ?
+             LIMIT 1`,
+            [rider_id, emiratesCode, vehicle.vehicle_code, vehicle.vehicle_number]
+        );
+        vehicleId = byPlate?.vehicle_id || '';
+    }
+
+    if (setAsDefault) {
+        await updateRecord('riders_vehicles', { default_vehicle: 0 }, ['rider_id'], [rider_id]);
+    }
+
+    const columns = {
+        vehicle_type: vehicle.vehicle_type || '',
+        vehicle_make: vehicle.vehicle_make || '',
+        vehicle_model: vehicle.vehicle_model || '',
+        vehicle_specification: vehicle.vehicle_specification || '',
+        emirates: emiratesCode,
+        vehicle_code: vehicle.vehicle_code || '',
+        vehicle_number: vehicle.vehicle_number || '',
+        default_vehicle: setAsDefault ? 1 : 0,
+    };
+
+    if (vehicleId) {
+        await updateRecord('riders_vehicles', columns, ['vehicle_id'], [vehicleId]);
+        return vehicleId;
+    }
+
+    const createdId = `RDV${generateUniqueId({ length: 13 })}`;
+    await insertRecord('riders_vehicles', [
+        'vehicle_id', 'rider_id', 'vehicle_type', 'vehicle_make', 'vehicle_model',
+        'vehicle_specification', 'emirates', 'vehicle_code', 'vehicle_number', 'default_vehicle',
+    ], [
+        createdId, rider_id, columns.vehicle_type, columns.vehicle_make, columns.vehicle_model,
+        columns.vehicle_specification, columns.emirates, columns.vehicle_code, columns.vehicle_number,
+        columns.default_vehicle,
+    ]);
+    return createdId;
+};
+
+const syncRiderVehicles = async (rider_id, vehicles) => {
+    if (!vehicles.length) return [];
+    let defaultIndex = vehicles.findIndex((v) => v.default_vehicle);
+    if (defaultIndex < 0) defaultIndex = 0;
+    const ids = [];
+    for (let i = 0; i < vehicles.length; i += 1) {
+        ids.push(await upsertRiderVehicle(rider_id, vehicles[i], i === defaultIndex));
+    }
+    return ids;
+};
+
+const linkCustomerAppAccount = async (fields, vehicles) => {
+    if (!customerProfileReady(fields)) return { rider_id: null, vehicleIds: [] };
+
+    const rider = await findOrCreateRiderForCustomer(fields);
+    if (rider.emailConflict) {
+        return { error: ['Email already exists on another app user.'] };
+    }
+    if (rider.mobileConflict) {
+        return { error: ['Mobile number is already registered to a different email.'] };
+    }
+    if (!rider.rider_id) {
+        return { error: ['Failed to create app login. Please try again.'] };
+    }
+
+    const vehicleIds = await syncRiderVehicles(rider.rider_id, vehicles);
+    return { rider_id: rider.rider_id, vehicleIds };
+};
 
 const isVehicleFullyEmpty = (vehicle) => {
     if (!vehicle) return true;
@@ -119,14 +286,17 @@ const parseCustomerBody = (body) => ({
     customer_name: String(body.customer_name ?? '').trim(),
     country_code: normalizeCountryCode(body.country_code),
     mobile_number: String(body.mobile_number ?? body.mobile_no ?? '').trim(),
-    email: String(body.email ?? body.email_id ?? '').trim() || null,
+    email: String(body.customer_email ?? body.email_id ?? body.email ?? '').trim() || null,
     emirates: String(body.emirates ?? '').trim() || null,
     address: String(body.address ?? '').trim() || null,
     station_id: String(body.station_id ?? body.station ?? '').trim(),
     monthly_session_allocation: body.monthly_session_allocation ?? body.monthlySessionAllocation,
-    allocated_time_minutes: body.allocated_time_minutes ?? body.alloted_time ?? body.allocatedTimeMinutes,
-    kwh_allocation_per_month: body.kwh_allocation_per_month ?? body.kwh_allocated ?? body.kwhAllocationPerMonth,
-    extra_charge_per_min_aed: body.extra_charge_per_min_aed ?? body.extra_charge ?? body.extraChargePerMinAed,
+    allocated_time_minutes: body.allocated_time_minutes ?? body.allocated_time_in_minute
+        ?? body.alloted_time ?? body.allocatedTimeMinutes,
+    kwh_allocation_per_month: body.kwh_allocation_per_month ?? body.kwh_allocation_month
+        ?? body.kwh_allocated ?? body.kwhAllocationPerMonth,
+    extra_charge_per_min_aed: body.extra_charge_per_min_aed ?? body.extra_charge_per_min
+        ?? body.extra_charge ?? body.extraChargePerMinAed,
 });
 
 const validateCustomerForm = (fields, { isEdit = false } = {}) => {
@@ -210,7 +380,7 @@ async function syncCustomerChargers(customer_id, chargerIds) {
     );
 }
 
-async function syncCustomerVehicles(customer_id, vehicles) {
+async function syncCustomerVehicles(customer_id, vehicles, riderVehicleIds = []) {
     await db.execute(`UPDATE ${VEHICLE_TABLE} SET status = 0 WHERE customer_id = ?`, [customer_id]);
     let defaultIndex = vehicles.findIndex((v) => v.default_vehicle);
     if (defaultIndex < 0) defaultIndex = 0;
@@ -220,11 +390,12 @@ async function syncCustomerVehicles(customer_id, vehicles) {
         await insertRecord(
             VEHICLE_TABLE,
             [
-                'customer_id', 'vehicle_type', 'vehicle_make', 'vehicle_model', 'vehicle_specification',
+                'customer_id', 'vehicle_id', 'vehicle_type', 'vehicle_make', 'vehicle_model', 'vehicle_specification',
                 'vehicle_emirates', 'vehicle_code', 'vehicle_number', 'default_vehicle', 'status',
             ],
             [
                 customer_id,
+                riderVehicleIds[i] || null,
                 v.vehicle_type || '',
                 v.vehicle_make || '',
                 v.vehicle_model || '',
@@ -323,9 +494,11 @@ export const partnerCustomerList = async (req, resp) => {
             page_no = 1,
             search_text = '',
             station_id = '',
+            charger_id = '',
             start_date = '',
             end_date = '',
         } = mergeParam(req);
+        const chargerIdFilter = String(charger_id ?? '').trim();
 
         const whereField = ['c.status'];
         const whereValue = [1];
@@ -333,7 +506,12 @@ export const partnerCustomerList = async (req, resp) => {
 
         if (station_id) {
             whereField.push('c.station_id');
-            whereValue.push(station_id);
+            whereValue.push(String(station_id).trim());
+            whereOperator.push('=');
+        }
+        if (chargerIdFilter) {
+            whereField.push('pcm.charger_id');
+            whereValue.push(chargerIdFilter);
             whereOperator.push('=');
         }
         appendCreatedAtRangeWhere(whereField, whereValue, whereOperator, start_date, end_date, 'c.created_at');
@@ -341,7 +519,7 @@ export const partnerCustomerList = async (req, resp) => {
         const result = await getPaginatedData({
             tableName: ` ${CUSTOMER_TABLE} AS c`,
             joinTable: ' partner_charging_stations AS ps',
-            joinCondition: 'c.station_id = ps.station_id AND ps.status = 1',
+            joinCondition: `c.station_id = ps.station_id AND ps.status = 1 INNER JOIN ${CHARGER_MAP_TABLE} AS pcm ON pcm.customer_id = c.customer_id`,
             columns: CUSTOMER_LIST_COLUMNS,
             sortColumn: 'c.id',
             sortOrder: 'DESC',
@@ -435,17 +613,23 @@ export const partnerCustomerAdd = asyncHandler(async (req, resp) => {
             return resp.json({ status: 0, code: 422, message: ['Mobile number already exists.'] });
         }
 
+        const appAccount = await linkCustomerAppAccount(fields, vehicleCheck.vehicles);
+        if (appAccount.error) {
+            return resp.json({ status: 0, code: 422, message: appAccount.error });
+        }
+
         const customer_id = await generateNextCustomerId();
 
         const insert = await insertRecord(
             CUSTOMER_TABLE,
             [
-                'customer_id', 'customer_name', 'country_code', 'mobile_number', 'email', 'emirates',
+                'customer_id', 'rider_id', 'customer_name', 'country_code', 'mobile_number', 'email', 'emirates',
                 'address', 'station_id', 'monthly_session_allocation', 'allocated_time_minutes',
                 'kwh_allocation_per_month', 'extra_charge_per_min_aed', 'status',
             ],
             [
                 customer_id,
+                appAccount.rider_id,
                 fields.customer_name || '',
                 fields.country_code,
                 fields.mobile_number,
@@ -466,13 +650,13 @@ export const partnerCustomerAdd = asyncHandler(async (req, resp) => {
         }
 
         await syncCustomerChargers(customer_id, chargerIds);
-        await syncCustomerVehicles(customer_id, vehicleCheck.vehicles);
+        await syncCustomerVehicles(customer_id, vehicleCheck.vehicles, appAccount.vehicleIds);
 
         return resp.json({
             status: 1,
             code: 200,
             message: ['Customer added successfully!'],
-            data: { customer_id },
+            data: { customer_id, rider_id: appAccount.rider_id },
         });
     } catch (error) {
         console.error('partnerCustomerAdd:', error);
@@ -526,33 +710,36 @@ export const partnerCustomerEdit = asyncHandler(async (req, resp) => {
             return resp.json({ status: 0, code: 422, message: ['Mobile number already exists.'] });
         }
 
-        await updateRecord(
-            CUSTOMER_TABLE,
-            {
-                customer_name: fields.customer_name || '',
-                country_code: fields.country_code,
-                mobile_number: fields.mobile_number,
-                email: fields.email,
-                emirates: fields.emirates,
-                address: fields.address,
-                station_id: fields.station_id,
-                monthly_session_allocation: formCheck.monthly_session_allocation,
-                allocated_time_minutes: formCheck.allocated_time_minutes,
-                kwh_allocation_per_month: formCheck.kwh_allocation_per_month,
-                extra_charge_per_min_aed: formCheck.extra_charge_per_min_aed,
-            },
-            ['customer_id'],
-            [fields.customer_id]
-        );
+        const appAccount = await linkCustomerAppAccount(fields, vehicleCheck.vehicles);
+        if (appAccount.error) {
+            return resp.json({ status: 0, code: 422, message: appAccount.error });
+        }
+
+        const updates = {
+            customer_name: fields.customer_name || '',
+            country_code: fields.country_code,
+            mobile_number: fields.mobile_number,
+            email: fields.email,
+            emirates: fields.emirates,
+            address: fields.address,
+            station_id: fields.station_id,
+            monthly_session_allocation: formCheck.monthly_session_allocation,
+            allocated_time_minutes: formCheck.allocated_time_minutes,
+            kwh_allocation_per_month: formCheck.kwh_allocation_per_month,
+            extra_charge_per_min_aed: formCheck.extra_charge_per_min_aed,
+        };
+        if (appAccount.rider_id) updates.rider_id = appAccount.rider_id;
+
+        await updateRecord(CUSTOMER_TABLE, updates, ['customer_id'], [fields.customer_id]);
 
         await syncCustomerChargers(fields.customer_id, chargerIds);
-        await syncCustomerVehicles(fields.customer_id, vehicleCheck.vehicles);
+        await syncCustomerVehicles(fields.customer_id, vehicleCheck.vehicles, appAccount.vehicleIds);
 
         return resp.json({
             status: 1,
             code: 200,
             message: ['Customer updated successfully!'],
-            data: { customer_id: fields.customer_id },
+            data: { customer_id: fields.customer_id, rider_id: appAccount.rider_id },
         });
     } catch (error) {
         console.error('partnerCustomerEdit:', error);

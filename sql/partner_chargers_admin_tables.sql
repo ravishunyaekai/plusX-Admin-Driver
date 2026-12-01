@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS partner_chargers (
     station_id           VARCHAR(50)  NOT NULL,
     rated_power_kw       DECIMAL(8, 2) NOT NULL,
     charging_type        VARCHAR(10)  NOT NULL DEFAULT 'Free' COMMENT 'Free | Paid',
-    unit_price_aed       DECIMAL(10, 4) NULL DEFAULT NULL COMMENT 'Required when charging_type = Paid',
+    unit_price           DECIMAL(10, 4) NULL DEFAULT NULL COMMENT 'Required when charging_type = Paid',
     charging_mode        VARCHAR(20)  NOT NULL DEFAULT 'Automatic' COMMENT 'Automatic | Manual',
     manufacturer         VARCHAR(150) NOT NULL,
     model                VARCHAR(150) NOT NULL,
@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS partner_chargers (
     input_supply         VARCHAR(80)  NOT NULL,
     max_output_voltage_v DECIMAL(8, 2) NOT NULL,
     installation_date    DATE         NOT NULL,
-    charger_status       VARCHAR(40)  NOT NULL DEFAULT 'Available' COMMENT 'Available | Faulty | Connection Pending',
+    charger_status       VARCHAR(40)  NOT NULL DEFAULT 'Available' COMMENT 'Active | Inactive | Available | Faulty | Connection Pending',
     online               VARCHAR(50)  NULL DEFAULT NULL COMMENT '[IoT] Device heartbeat / connectivity token e.g. 323312313',
     sim_iccid            VARCHAR(30)  NULL DEFAULT NULL,
     imei                 VARCHAR(20)  NULL DEFAULT NULL,
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS partner_chargers (
 CREATE TABLE IF NOT EXISTS partner_charger_customers (
     id                         INT UNSIGNED NOT NULL AUTO_INCREMENT,
     customer_id                VARCHAR(50)  NOT NULL COMMENT 'Business id e.g. PCU-001',
+    rider_id                   VARCHAR(50)  NULL DEFAULT NULL COMMENT 'App login rider created when profile is complete',
     customer_name              VARCHAR(150) NOT NULL,
     country_code               VARCHAR(10)  NOT NULL DEFAULT '+971',
     mobile_number              VARCHAR(20)  NOT NULL,
@@ -80,7 +81,8 @@ CREATE TABLE IF NOT EXISTS partner_charger_customers (
     PRIMARY KEY (id),
     UNIQUE KEY uq_partner_customer_id (customer_id),
     UNIQUE KEY uq_partner_customer_mobile (mobile_number),
-    KEY idx_partner_customer_station (station_id)
+    KEY idx_partner_customer_station (station_id),
+    KEY idx_partner_customer_rider (rider_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS partner_customer_charger_map (

@@ -23,7 +23,7 @@ const normalizeChargingModeForStorage = (value) => {
     if (key === 'manual') return 'manual';
     return String(value ?? '').trim();
 };
-const CHARGER_STATUSES = ['Available', 'Faulty', 'Connection Pending'];
+const CHARGER_STATUSES = ['Active', 'Inactive', 'Available', 'Faulty', 'Connection Pending'];
 
 const normalizeStationStatus = (value) => {
     let v = String(value ?? '').trim();
@@ -34,6 +34,8 @@ const normalizeStationStatus = (value) => {
 
 const normalizeChargerStatus = (value) => {
     let v = String(value ?? '').trim();
+    if (v.toLowerCase() === 'active') v = 'Active';
+    if (v.toLowerCase() === 'in-active' || v.toLowerCase() === 'inactive') v = 'Inactive';
     if (v === 'Pending Connection' || v === 'Pending connection') v = 'Connection Pending';
     if (v === 'Pending approval') v = 'Connection Pending';
     return v;
@@ -103,7 +105,7 @@ const normalizeStationContactNumber = (contactNumber, countryCode) => {
 };
 
 const CHARGER_DETAIL_COLUMNS = `
-    charger_id, station_id, rated_power_kw, charging_type, unit_price_aed, charging_mode,
+    charger_id, station_id, rated_power_kw, charging_type, unit_price, charging_mode,
     manufacturer, model, serial_number, charger_type, connector_type, connector_count,
     input_supply, max_output_voltage_v, ${formatDateInQuery(['installation_date'])},
     sim_iccid, imei, charger_status, online, status,
@@ -159,6 +161,24 @@ const parseJsonObject = (input) => {
         }
     }
     return null;
+};
+
+/** "monday 06:30-00:00, tuesday 06:30-00:00" from the admin station form. */
+const applyOperatingHoursText = (text, schedule) => {
+    const pattern = /\b([a-z]+)\s+(\d{1,2}:\d{2}(?:\s*[ap]m)?)\s*-\s*(\d{1,2}:\d{2}(?:\s*[ap]m)?)/gi;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+        const day = normalizeWeekdayKey(match[1]);
+        if (!day) continue;
+        const open = parseOperatingTime(match[2]);
+        const close = parseOperatingTime(match[3]);
+        if (!open.value && !close.value) continue;
+        schedule[day] = {
+            open: open.value,
+            close: close.value,
+            closed: false,
+        };
+    }
 };
 
 /** Accept always_open + per-day open/close (HH:mm) from admin UI. */
@@ -223,11 +243,15 @@ const parseOperatingHoursFromBody = (body) => {
                 };
             }
         }
+    } else if (typeof raw === 'string' && raw.trim()) {
+        applyOperatingHoursText(raw, schedule);
     }
 
     for (const day of OPERATING_HOUR_WEEKDAYS) {
-        const openRaw = body[`${day}_open`] ?? body[`${day}Open`];
-        const closeRaw = body[`${day}_close`] ?? body[`${day}Close`];
+        const openRaw = body[`${day}_open`] ?? body[`${day}Open`]
+            ?? body[`${day}_open_time`] ?? body[`${day}OpenTime`];
+        const closeRaw = body[`${day}_close`] ?? body[`${day}Close`]
+            ?? body[`${day}_close_time`] ?? body[`${day}CloseTime`];
         const closedRaw = body[`${day}_closed`] ?? body[`${day}Closed`];
         if (openRaw === undefined && closeRaw === undefined && closedRaw === undefined) continue;
 
@@ -500,7 +524,7 @@ const parsePartnerChargerBody = (body) => ({
     station_id: String(body.station_id ?? body.station ?? '').trim(),
     rated_power_kw: body.rated_power_kw ?? body.rated_power ?? body.ratedPowerKw,
     charging_type: String(body.charging_type ?? body.chargingType ?? 'Free').trim(),
-    unit_price_aed: body.unit_price_aed ?? body.unit_price ?? body.unitPrice,
+    unit_price: body.unit_price ?? body.unitPrice ?? body.unit_price_aed,
     charging_mode: normalizeChargingModeForStorage(
         body.charging_mode ?? body.chargingMode ?? 'auto'
     ),
@@ -607,15 +631,15 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         errors.push('Charger Status is invalid.');
     }
 
-    let unit_price_aed = null;
+    let unit_price = null;
     const chargingType = String(fields.charging_type || '').trim();
     if (chargingType === 'Paid') {
-        if (fields.unit_price_aed === undefined || fields.unit_price_aed === null
-            || String(fields.unit_price_aed).trim() === '') {
+        if (fields.unit_price === undefined || fields.unit_price === null
+            || String(fields.unit_price).trim() === '') {
             errors.push('Unit Price is required when Charging Type is Paid.');
         } else {
-            unit_price_aed = Number(fields.unit_price_aed);
-            if (!Number.isFinite(unit_price_aed) || unit_price_aed < 0) {
+            unit_price = Number(fields.unit_price);
+            if (!Number.isFinite(unit_price) || unit_price < 0) {
                 errors.push('Unit Price is invalid.');
             }
         }
@@ -632,7 +656,7 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         max_output_voltage_v: Number.isFinite(max_output_voltage_v) ? max_output_voltage_v : null,
         connector_count: Number.isInteger(connector_count) ? connector_count : null,
         installation_date: installation.sqlDate,
-        unit_price_aed: chargingType === 'Paid' ? unit_price_aed : null,
+        unit_price: chargingType === 'Paid' ? unit_price : null,
         charging_type: chargingType || 'Free',
     };
 };
@@ -1048,10 +1072,12 @@ export const partnerChargerList = async (req, resp) => {
             status = '',
             start_date = '',
             end_date = '',
+            station_id = '',
         } = mergeParam(req);
         const chargerStatusFilter = String(
             req.body.charger_status || admin_status || status || ''
         ).trim();
+        const stationIdFilter = String(station_id ?? '').trim();
 
         const whereField = ['pc.status'];
         const whereValue = [1];
@@ -1061,15 +1087,20 @@ export const partnerChargerList = async (req, resp) => {
             whereValue.push(chargerStatusFilter);
             whereOperator.push('=');
         }
+        if (stationIdFilter) {
+            whereField.push('pc.station_id');
+            whereValue.push(stationIdFilter);
+            whereOperator.push('=');
+        }
         appendCreatedAtRangeWhere(whereField, whereValue, whereOperator, start_date, end_date, 'pc.created_at');
 
         const params = {
             tableName: ' partner_chargers AS pc',
             joinTable: ' partner_charging_stations AS ps',
             joinCondition: 'pc.station_id = ps.station_id AND ps.status = 1',
-            columns: `pc.charger_id, ps.station_name, pc.station_id, pc.charging_type, pc.unit_price_aed,
+            columns: `pc.charger_id, ps.station_name, pc.station_id, pc.charging_type, pc.unit_price,
                 pc.charger_type, pc.rated_power_kw, pc.connector_type, pc.connector_count,
-                pc.charger_status, pc.online`,
+                pc.charger_status, pc.charger_status AS status, pc.online`,
             sortColumn: 'pc.id',
             sortOrder: 'DESC',
             page_no,
@@ -1123,7 +1154,7 @@ export const partnerChargerDetail = asyncHandler(async (req, resp) => {
 
     const charger = await queryDB(
         `SELECT pc.charger_id, pc.station_id, ps.station_name, pc.rated_power_kw, pc.charging_type,
-            pc.unit_price_aed, pc.charging_mode, pc.manufacturer, pc.model, pc.serial_number,
+            pc.unit_price, pc.charging_mode, pc.manufacturer, pc.model, pc.serial_number,
             pc.charger_type, pc.connector_type, pc.connector_count, pc.input_supply,
             pc.max_output_voltage_v, ${formatDateInQuery(['pc.installation_date'])},
             pc.sim_iccid, pc.imei, pc.charger_status, pc.online, pc.status,
@@ -1170,7 +1201,7 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             max_output_voltage_v,
             connector_count,
             installation_date,
-            unit_price_aed,
+            unit_price,
             charging_type,
         } = validation;
 
@@ -1183,7 +1214,7 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
         const insert = await insertRecord(
             'partner_chargers',
             [
-                'charger_id', 'station_id', 'rated_power_kw', 'charging_type', 'unit_price_aed', 'charging_mode',
+                'charger_id', 'station_id', 'rated_power_kw', 'charging_type', 'unit_price', 'charging_mode',
                 'manufacturer', 'model', 'serial_number', 'charger_type', 'connector_type', 'connector_count',
                 'input_supply', 'max_output_voltage_v', 'installation_date', 'sim_iccid', 'imei',
                 'charger_status', 'status',
@@ -1193,7 +1224,7 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
                 station_id,
                 rated_power_kw,
                 charging_type,
-                unit_price_aed,
+                unit_price,
                 charging_mode,
                 manufacturer,
                 model,
@@ -1255,7 +1286,7 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             max_output_voltage_v,
             connector_count,
             installation_date,
-            unit_price_aed,
+            unit_price,
             charging_type,
         } = validation;
 
@@ -1271,7 +1302,7 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             station_id,
             rated_power_kw,
             charging_type,
-            unit_price_aed,
+            unit_price,
             charging_mode,
             manufacturer,
             model,

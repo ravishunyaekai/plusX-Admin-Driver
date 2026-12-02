@@ -1,5 +1,8 @@
 -- Partner Chargers Management — admin tables (stations + chargers + customers)
--- For new installs. Existing DBs: sql/partner_chargers_schema_v2_rebuild.sql (drop & recreate).
+-- For new installs (includes partner_charger_customers.rider_id for app login).
+-- Existing DBs without these tables: run this file or sql/partner_chargers_schema_v2_rebuild.sql.
+-- Existing DBs with customers table but no rider_id: sql/partner_charger_customers_add_rider_id.sql
+--   or sql/queries_01_dec_2026.sql
 -- IoT tables: sql/partner_chargers_iot_tables.sql (or included in rebuild script).
 
 CREATE TABLE IF NOT EXISTS partner_charging_stations (
@@ -72,16 +75,17 @@ CREATE TABLE IF NOT EXISTS partner_charger_customers (
     address                    TEXT         NULL,
     station_id                 VARCHAR(50)  NOT NULL,
     monthly_session_allocation INT UNSIGNED NOT NULL DEFAULT 0,
-    allocated_time_minutes     INT UNSIGNED NOT NULL DEFAULT 0,
+    allocated_time_minutes     INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Allocated time in minutes per month',
     kwh_allocation_per_month   DECIMAL(10, 3) NOT NULL DEFAULT 0.000,
-    extra_charge_per_min_aed   DECIMAL(10, 4) NOT NULL DEFAULT 0.0000,
-    status                     TINYINT(1)   NOT NULL DEFAULT 1,
+    extra_charge_per_min_aed   DECIMAL(10, 4) NOT NULL DEFAULT 0.0000 COMMENT 'AED per minute over allocated time',
+    status                     TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1=active row, 0=soft deleted',
     created_at                 DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at                 DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     UNIQUE KEY uq_partner_customer_id (customer_id),
     UNIQUE KEY uq_partner_customer_mobile (mobile_number),
     KEY idx_partner_customer_station (station_id),
+    KEY idx_partner_customer_email (email),
     KEY idx_partner_customer_rider (rider_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -98,7 +102,7 @@ CREATE TABLE IF NOT EXISTS partner_customer_charger_map (
 CREATE TABLE IF NOT EXISTS partner_customer_vehicles (
     id                    INT UNSIGNED NOT NULL AUTO_INCREMENT,
     customer_id           VARCHAR(50)  NOT NULL,
-    vehicle_id            VARCHAR(50)  NULL DEFAULT NULL,
+    vehicle_id            VARCHAR(50)  NULL DEFAULT NULL COMMENT 'Links to riders_vehicles.vehicle_id when synced for app login',
     vehicle_type          VARCHAR(80)  NOT NULL,
     vehicle_make          VARCHAR(100) NOT NULL,
     vehicle_model         VARCHAR(100) NOT NULL,

@@ -11,6 +11,7 @@
 --   Charger  → partner_chargers
 --   Customer → partner_charger_customers + partner_customer_charger_map + partner_customer_vehicles
 --   Sessions / telemetry (IoT) → partner_charger_session_history, partner_charger_data_history
+--   Alerts (UI) → partner_charger_session_history.error_code (no partner_charger_alerts table)
 -- =============================================================================
 
 SET FOREIGN_KEY_CHECKS = 0;
@@ -184,29 +185,6 @@ CREATE TABLE partner_charger_data_history (
     KEY idx_pcdh_charger_connector_time (charger_id, connector_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 COMMENT='IoT meter samples';
-
--- Optional legacy alerts table (deprecated; faults use session_history.error_code)
-CREATE TABLE partner_charger_alerts (
-    id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    alert_id        VARCHAR(50)  NOT NULL,
-    charger_id      VARCHAR(50)  NOT NULL,
-    station_id      VARCHAR(50)  NULL DEFAULT NULL,
-    station_name    VARCHAR(150) NULL DEFAULT NULL,
-    connector_id    TINYINT UNSIGNED NOT NULL DEFAULT 1,
-    alert_type      VARCHAR(50)  NOT NULL,
-    severity        VARCHAR(20)  NOT NULL DEFAULT 'Warning',
-    error_code      VARCHAR(50)  NULL DEFAULT NULL,
-    title           VARCHAR(200) NOT NULL,
-    description     TEXT         NULL,
-    admin_status    VARCHAR(40)  NOT NULL DEFAULT 'Open',
-    status          TINYINT(1)   NOT NULL DEFAULT 1,
-    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_partner_alert_id (alert_id),
-    KEY idx_pca_charger (charger_id),
-    KEY idx_pca_station (station_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT INTO `admin_modules` (`module_key`, `label`, `sort_order`)
 SELECT 'partner_chargers', 'Partner Chargers Management', 15

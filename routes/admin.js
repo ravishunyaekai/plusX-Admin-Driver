@@ -78,6 +78,16 @@ import {
     partnerChargerAlertUpdate,
 } from '../controller/admin/PartnerChargerSessionController.js';
 
+import {
+    partnerCustomerSearch,
+    getPartnerInvoiceData,
+    createPartnerChargeInvoice,
+    partnerChargeInvoiceList,
+    partnerChargeInvoiceDetail,
+} from '../controller/admin/PartnerChargerInvoiceController.js';
+
+import { partnerChargingSessionSyncFromIot } from '../controller/admin/PartnerChargerChargingSessionController.js';
+
 const router = Router();
 
 const adminAuthRoutes = [
@@ -351,6 +361,12 @@ const adminRoutes = [
     { method: 'post', path: '/partner-alert-list',      handler: partnerChargerAlertList },
     { method: 'post', path: '/partner-alert-details',   handler: partnerChargerAlertDetail },
     { method: 'post', path: '/partner-alert-update',    handler: partnerChargerAlertUpdate },
+    { method: 'post', path: '/partner-customer-search', handler: partnerCustomerSearch },
+    { method: 'post', path: '/get-partner-invoice-data', handler: getPartnerInvoiceData },
+    { method: 'post', path: '/create-partner-charge-invoice', handler: createPartnerChargeInvoice },
+    { method: 'post', path: '/partner-charge-invoice-list', handler: partnerChargeInvoiceList },
+    { method: 'post', path: '/partner-charge-invoice-detail', handler: partnerChargeInvoiceDetail },
+    { method: 'post', path: '/partner-charging-session-sync', handler: partnerChargingSessionSyncFromIot },
 
     /* RSA Van Routes */ 
     { method: 'post',  path: '/rsa-van-list',       handler: rsaVanList },

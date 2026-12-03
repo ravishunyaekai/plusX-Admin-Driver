@@ -652,7 +652,7 @@ const parseBookingPackageData = (packageData) => {
     return null;
 };
 
-const makeInvoicePriceDetails = async (amount, discount, packageData = null) => {
+export const makeInvoicePriceDetails = async (amount, discount, packageData = null) => {
     const selectedPackage = parseBookingPackageData(packageData);
 
     const package_id = selectedPackage?.package_id || "";

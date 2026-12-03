@@ -86,7 +86,8 @@ import {
     partnerChargeInvoiceDetail,
 } from '../controller/admin/PartnerChargerInvoiceController.js';
 
-import { partnerChargingSessionSyncFromIot } from '../controller/admin/PartnerChargerChargingSessionController.js';
+import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList
+} from "../controller/admin/PortableChargingOfflineLeads.js";
 
 const router = Router();
 
@@ -137,6 +138,14 @@ const adminRoutes = [
     { method: 'post',   path: '/charging-package-list',            handler: ChargingPackageList },
     { method: 'post',   path: '/charging-package-details',         handler: ChargingPackageDetails },
     { method: 'post',   path: '/delete-charging-package',            handler: deletePackage },
+    // Home Charging POD Offline Leads
+    { method: 'post',  path: '/portable-charging-offline-booking-list',    handler: offlinePODBookingList },
+    { method: 'post',  path: '/portable-charging-add-offline-booking',     handler: addOfflinePODBooking },
+    { method: 'post',  path: '/portable-charging-edit-offline-booking',    handler: editOfflinePODBooking },
+    { method: 'post',  path: '/portable-charging-offline-booking-details', handler: offlinePODBookingData },
+    { method: 'post',  path: '/portable-charging-offline-rider-lookup',    handler: offlinePODRiderLookup },
+    { method: 'post',  path: '/offline-masters-list',                      handler: offlineMasterList },
+    // 
 
     /* Pick & Drop */
     { method: 'post',   path: '/pick-and-drop-booking-list',     handler: bookingList },
@@ -375,6 +384,8 @@ const adminRoutes = [
     { method: 'post',  path: '/rsa-van-update',     handler: editRSAVan },
     { method: 'post',  path: '/rsa-van-delete',     handler: deleteRSAVan },
     { method: 'post',  path: '/all-rsa-van-list',   handler: AllVanList },
+
+    
 ]; 
 // Define your upload rules in a config map
 const uploadRules = {
@@ -406,6 +417,13 @@ const uploadRules = {
     '/charger-installation-inquiry-add'  : { folder: 'charger-installation-inquiry', fields: ['completion_certificate', 'charger_purchase_invoice'], maxCount: 2 },
     '/charger-installation-inquiry-edit' : { folder: 'charger-installation-inquiry', fields: ['completion_certificate', 'charger_purchase_invoice'], maxCount: 2 },
     '/charge-share-accept'  : { folder: 'charge-share-images', fields: ['charger_image'], maxCount: 1 },
+
+    '/portable-charging-add-offline-booking'  : { 
+        folder: 'pod-offline-proof', fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 
+    },
+    '/portable-charging-edit-offline-booking' : { 
+        folder: 'pod-offline-proof', fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 
+    },
 };
 
 adminRoutes.forEach(({ method, path, handler }) => {

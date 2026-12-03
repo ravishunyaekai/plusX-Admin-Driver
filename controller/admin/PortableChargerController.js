@@ -9,6 +9,12 @@ import generateUniqueId from 'generate-unique-id';
 import emailQueue from '../../emailQueue.js';
 dotenv.config();
 
+const OFFLINE_DEVICE_NAME = 'Admin Offline';
+// const OFFLINE_ADDED_FROM  = 'POD Offline';
+const OFFLINE_BOOKING_TABLE = 'portable_charger_offline_booking';
+// const OFFLINE_HISTORY_TABLE = 'portable_charger_offline_order_history';
+const OFFLINE_INVOICE_TABLE = 'portable_charger_offline_invoice';
+
 export const chargerBookingList = async (req, resp) => {
     try {
         const { page_no, booking_id, name, contact, status, start_date, end_date, search_text = '', scheduleFilters, areaSelected, rowSelected } = req.body;
@@ -16,12 +22,42 @@ export const chargerBookingList = async (req, resp) => {
         const { isValid, errors } = validateFields(req.body, { page_no : ["required"] });
         if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
+        // request_id, rider_id, name, price, order_status, booking_source, ${formatDateTimeInQuery(['created_at'])}, rsa_name, van_id
+        const combinedBookings = `(
+            SELECT
+                booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, 
+                (select rsa_name from rsa where rsa.rsa_id = portable_charger_booking.rsa_id) as rsa_name, 
+                ${formatDateInQuery(['slot_date'])},
+                concat(slot_date, " ", slot_time) as slot_time, 
+                ${formatDateTimeInQuery(['created_at'])}, area,
+                JSON_UNQUOTE(JSON_EXTRACT(package_data, '$.package_id')) as package_id
+
+            FROM portable_charger_booking
+            WHERE status != 'PNR' AND COALESCE(device_name, '') != '${OFFLINE_DEVICE_NAME}'
+            UNION ALL
+            SELECT
+                b.request_id as booking_id,
+                b.rider_id,
+                b.customer_name AS user_name,
+                b.order_status as status,
+
+                NULL AS address_alert, 
+                NULL AS rescheduled_booking,
+                (SELECT r.rsa_name FROM rsa AS r WHERE r.rsa_id = b.rsa_id LIMIT 1) AS rsa_name,
+                DATE_FORMAT(CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d') AS slot_date,
+                DATE_FORMAT(CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s') AS slot_time,
+                ${formatDateTimeInQuery(['b.created_at'])},
+                b.emirates as area,
+                JSON_UNQUOTE(JSON_EXTRACT(b.package_data, '$.package_id')) as package_id
+                
+            FROM ${OFFLINE_BOOKING_TABLE} AS b
+            WHERE b.order_status = 'PU'
+        ) AS bookings`;
+
         const params = {
-            tableName : 'portable_charger_booking',
-            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, 
-            (select rsa_name from rsa where rsa.rsa_id = portable_charger_booking.rsa_id) as rsa_name, 
-                ${formatDateInQuery(['slot_date'])}, concat(slot_date, " ", slot_time) as slot_time, ${formatDateTimeInQuery(['created_at'])}, area,
-                JSON_UNQUOTE(JSON_EXTRACT(package_data, '$.package_id')) as package_id`,
+            tableName : combinedBookings,
+            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, rsa_name, 
+                slot_time, slot_date, created_at, area, package_id`,
             sortColumn : 'slot_date DESC, slot_time ASC',
             sortOrder  : '',
             page_no,
@@ -35,9 +71,9 @@ export const chargerBookingList = async (req, resp) => {
 
         if (start_date && end_date) {
 
-             //optimized code
-             const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours").format("YYYY-MM-DD HH:mm:ss");
-             const end = moment(end_date, "YYYY-MM-DD").format("YYYY-MM-DD") + " 19:59:59";
+            //optimized code
+            const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours").format("YYYY-MM-DD HH:mm:ss");
+            const end = moment(end_date, "YYYY-MM-DD").format("YYYY-MM-DD") + " 19:59:59";
 
             params.whereField.push('created_at', 'created_at');
             params.whereValue.push(start, end);
@@ -85,7 +121,7 @@ export const chargerBookingDetails = async (req, resp) => {
         if (!booking_id) {
             return resp.json({ status : 0, code : 400, message : ['Booking ID is required.'] });
         }
-        const [bookingRows] = await db.execute(`
+        const bookingResult = await queryDB(`
             SELECT 
                 booking_id, rider_id, ${formatDateTimeInQuery(['created_at'])}, user_name, country_code, contact_no, status, address, latitude, area,
                 longitude, service_name, service_price, service_type, service_feature, ${formatDateInQuery(['slot_date'])}, slot_time, parking_number, parking_floor, 
@@ -95,16 +131,11 @@ export const chargerBookingDetails = async (req, resp) => {
                 package_data
             FROM 
                 portable_charger_booking 
-            WHERE 
-                booking_id = ?`, 
-            [booking_id]
+            WHERE booking_id = ?`,  [booking_id]
         ); 
-        if (!bookingRows.length) {
+        if (!bookingResult) {
             return resp.json({ status : 0, code : 404, message : ['Booking not found.'] });
         }
-
-        const bookingResult = bookingRows[0];
-
         let package_data = bookingResult.package_data ?? null;
         if (typeof package_data === 'string' && package_data !== '') {
             try {
@@ -205,11 +236,26 @@ export const invoiceList = async (req, resp) => {
             whereValues.push(start, end);
             whereOperators.push('>=', '<=');
         }
-        const result = await getPaginatedData({
-            tableName : 'portable_charger_invoice',
-            columns   : `invoice_id, amount, payment_status, invoice_date, currency, 
+        const combinedInvoices = `(
+            SELECT
+                invoice_id, payment_status, invoice_date, amount, currency, 
                 (select concat(user_name, ",", country_code, "-", contact_no) from portable_charger_booking as pcb where pcb.booking_id = portable_charger_invoice.request_id limit 1)
-                AS riderDetails`,
+                AS riderDetails
+            FROM portable_charger_invoice
+            UNION ALL
+            SELECT
+                roi.invoice_id, 
+                roi.payment_status, 
+                roi.invoice_date, 
+                ROUND(roi.amount * 100, 0) AS amount,
+                'aed' AS currency,
+                (SELECT CONCAT(rob.customer_name, ",", rob.mobile_no) FROM ${OFFLINE_BOOKING_TABLE} AS rob WHERE rob.request_id = roi.request_id LIMIT 1) AS riderDetails
+            FROM ${OFFLINE_INVOICE_TABLE} AS roi
+        ) AS invoices`;
+
+        const result = await getPaginatedData({
+            tableName : combinedInvoices,
+            columns   : `invoice_id, amount, payment_status, invoice_date, currency, riderDetails`,
             sortColumn : 'invoice_date',
             sortOrder  : 'DESC',
             page_no,
@@ -239,38 +285,55 @@ export const invoiceDetails = async (req, resp) => {
     const { isValid, errors } = validateFields(req.body, { invoice_id: ["required"] });
     if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
-    const data = await queryDB(`
-        SELECT 
-            invoice_id, invoice_date, currency,  
-            pcb.user_name, pcb.booking_id, pcb.created_at, pcb.start_charging_level, pcb.end_charging_level, price_details
-        FROM 
-            portable_charger_invoice AS pci 
-        LEFT JOIN 
-            portable_charger_booking AS pcb ON pcb.booking_id = pci.request_id
-        WHERE pci.invoice_id = ?
-    `, [invoice_id]);
-
-    const today       = moment('2025-07-17').format("YYYY-MM-DD");
-    const bookingdate = moment(data.created_at).format("YYYY-MM-DD");
-
-    data.kw = data.price_details.kw_consume; 
-    // if( bookingdate > today) {
-    //     let chargeLevel       = data.end_charging_level - data.start_charging_level;
-    //     const chargingPercent =  Math.floor(( chargeLevel ) * 36) / 100;
-
-    //     data.kw        = chargeLevel + chargingPercent;
-    // }
-    data.kw_dewa_amt  = data.price_details.kw_dewa_amt; 
-    data.kw_cpo_amt   = data.price_details.kw_cpo_amt; 
-    data.delv_charge  = data.price_details.delivry_charge;
-     
-    data.dis_price  = data.price_details.discount_amt;
-    data.t_vat_amt  = data.price_details.vat_amount; 
-    // data.price      = Math.round(data.price_details.total_price) ; 
-    data.price     = data.price_details.total_price ; 
+    let data;
+    const isOffline = /^INVPCO-/i.test(invoice_id);
     
-    data.price_details = {};
-         
+    if (isOffline) {
+        data = await queryDB(`
+            SELECT
+                pci.invoice_id, pci.invoice_date, 'aed' AS currency,
+                rs.customer_name AS name, rs.request_id, rs.battery_level AS current_percent,
+                rs.price AS booking_amount, rs.booking_price
+            FROM ${OFFLINE_INVOICE_TABLE} AS pci
+            LEFT JOIN ${OFFLINE_BOOKING_TABLE} AS rs ON rs.request_id = pci.request_id
+            WHERE pci.invoice_id = ?
+        `, [invoice_id]);
+
+        if (!data) return resp.json({ status: 0, code: 404, message: ["Invoice not found!"] });
+
+        data.booking_source = 'Offline';
+
+        data.kw          = 0;
+        data.kw_dewa_amt = 0;
+        data.kw_cpo_amt  = 0;
+        data.delv_charge = 0;
+        data.dis_price   = 0;
+        data.t_vat_amt   = 0;
+        data.price       = Number(data.booking_price ?? data.booking_amount ?? 0);
+        
+        data.price_details = {};
+
+    } else {
+        data = await queryDB(`
+            SELECT 
+                invoice_id, invoice_date, currency,  
+                pcb.user_name, pcb.booking_id, pcb.created_at, pcb.start_charging_level, pcb.end_charging_level, price_details
+            FROM portable_charger_invoice AS pci 
+            LEFT JOIN portable_charger_booking AS pcb ON pcb.booking_id = pci.request_id
+            WHERE pci.invoice_id = ? `, [invoice_id]
+        );
+        data.kw = data.price_details.kw_consume; 
+        
+        data.kw_dewa_amt = data.price_details.kw_dewa_amt; 
+        data.kw_cpo_amt  = data.price_details.kw_cpo_amt; 
+        data.delv_charge = data.price_details.delivry_charge;
+        
+        data.dis_price  = data.price_details.discount_amt;
+        data.t_vat_amt  = data.price_details.vat_amount;  
+        data.price      = data.price_details.total_price ; 
+        
+        data.price_details = {};
+    }
     return resp.json({
         message : ["Portable Charger Invoice Details fetched successfully!"],
         data    : data,

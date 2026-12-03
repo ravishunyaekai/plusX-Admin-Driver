@@ -7,8 +7,6 @@ import moment from 'moment';
 import generateUniqueId from 'generate-unique-id';
 import { sendAppDownloadWhatsAppOnceByMobile } from '../../whatsappService.js';
 
-import { makeInvoicePriceDetails } from '../driver/PortableChargerController.js';
-
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -845,7 +843,6 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
             message : ['Van ID (podId) is required when booking status is Completed (PU).'],
         });
     }
-
     const bookingPrice  = toNullableText(price) === null ? 0 : Number(price);
     const batteryLevel  = toNullableText(battery_level) === null ? 0 : battery_level;
     const jumpStart     = toYesNo(jump_start_required);
@@ -957,13 +954,13 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
 
         let invoice_id = null;
         if (isCompleted) {
-            const price_details = await makeInvoicePriceDetails(bookingPrice, 0, packageData);
+            // const price_details = await makeInvoicePriceDetails(bookingPrice, 0, packageData);
             const temporaryInvoiceId = `TMP-${generateUniqueId({ length: 12 })}`;
             const invoiceInsert = await insertRecord(RSA_OFFLINE_INVOICE_TABLE, [
-                'invoice_id', 'request_id', 'rider_id', 'amount', 'transaction_id', 'payment_status', 'invoice_date', 'price_details'
+                'invoice_id', 'request_id', 'rider_id', 'amount', 'transaction_id', 'payment_status', 'invoice_date',  
             ], [
                 temporaryInvoiceId, request_id, rider_id, bookingPrice, transaction_id || null,
-                payment_status || 'Pending', moment().format('YYYY-MM-DD HH:mm:ss'), price_details
+                payment_status || 'Pending', moment().format('YYYY-MM-DD HH:mm:ss'),
             ], connection);
 
             if (invoiceInsert.affectedRows === 0) {

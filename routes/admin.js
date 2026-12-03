@@ -47,21 +47,15 @@ import { communityList, communityDetail, addCommunity, editCommunity, allCommuni
 import { addVendor, vendorList, vendorDetail, editVendor, allVendorList, addCustomer, customerList, customerDetail, editCustomer } from "../controller/admin/VendorController.js";
 
 import {
-    partnerChargersDashboard,
-    partnerStationList,
-    partnerStationDetail,
-    partnerStationFormData,
-    partnerStationAdd,
-    partnerStationEdit,
-    allPartnerStationList,
-    partnerChargerList,
-    partnerChargerDetail,
-    partnerChargerFormData,
-    partnerChargerAdd,
-    partnerChargerEdit,
-    partnerChargersByStation,
+    partnerChargersDashboard, partnerStationList, partnerStationDetail, partnerStationFormData,
+    partnerStationAdd, partnerStationEdit, allPartnerStationList, partnerChargerList,
+    partnerChargerDetail, partnerChargerFormData, partnerChargerAdd, partnerChargerEdit, partnerChargersByStation
 } from '../controller/admin/PartnerChargerController.js';
 
+import {
+    partnerChargerSessionList, partnerChargerSessionDetail, partnerChargerAlertList, partnerChargerAlertDetail, partnerChargerAlertUpdate
+} from '../controller/admin/PartnerChargerSessionController.js';
+ 
 import {
     partnerCustomerFormData,
     partnerCustomerList,
@@ -69,25 +63,7 @@ import {
     partnerCustomerAdd,
     partnerCustomerEdit,
 } from '../controller/admin/PartnerChargerCustomerController.js';
-
-import {
-    partnerChargerSessionList,
-    partnerChargerSessionDetail,
-    partnerChargerAlertList,
-    partnerChargerAlertDetail,
-    partnerChargerAlertUpdate,
-} from '../controller/admin/PartnerChargerSessionController.js';
-
-import {
-    partnerCustomerSearch,
-    getPartnerInvoiceData,
-    createPartnerChargeInvoice,
-    partnerChargeInvoiceList,
-    partnerChargeInvoiceDetail,
-} from '../controller/admin/PartnerChargerInvoiceController.js';
-
-import { partnerChargingSessionSyncFromIot } from '../controller/admin/PartnerChargerChargingSessionController.js';
-
+ 
 import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList
 } from "../controller/admin/PortableChargingOfflineLeads.js";
 

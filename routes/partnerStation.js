@@ -6,6 +6,7 @@ import { login, logout, stationDetails, getDashboardData } from '../controller/p
 import { chargerList, chargerDetails } from '../controller/partnerStation/ChargerController.js';
 import { sessionList, sessionDetails } from '../controller/partnerStation/SessionController.js';
 import { alertList, alertDetails } from '../controller/partnerStation/AlertController.js';
+import { customerList, customerDetails } from '../controller/partnerStation/CustomerController.js';
 
 const router = Router();
 
@@ -27,6 +28,8 @@ const partnerStationRoutes = [
     { method: 'post', path: '/session-details', handler: sessionDetails },
     { method: 'post', path: '/alert-list', handler: alertList },
     { method: 'post', path: '/alert-details', handler: alertDetails },
+    { method: 'post', path: '/customer-list', handler: customerList },
+    { method: 'post', path: '/customer-details', handler: customerDetails },
 ];
 
 partnerStationRoutes.forEach(({ method, path, handler }) => {

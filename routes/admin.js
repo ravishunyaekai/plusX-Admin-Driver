@@ -63,7 +63,17 @@ import {
     partnerCustomerAdd,
     partnerCustomerEdit,
 } from '../controller/admin/PartnerChargerCustomerController.js';
- 
+
+import {
+    partnerCustomerSearch,
+    getPartnerInvoiceData,
+    createPartnerChargeInvoice,
+    partnerChargeInvoiceList,
+    partnerChargeInvoiceDetail,
+} from '../controller/admin/PartnerChargerInvoiceController.js';
+
+import { partnerChargingSessionSyncFromIot } from '../controller/admin/PartnerChargerChargingSessionController.js';
+
 import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList
 } from "../controller/admin/PortableChargingOfflineLeads.js";
 

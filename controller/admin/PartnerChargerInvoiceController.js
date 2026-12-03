@@ -279,7 +279,7 @@ export const partnerChargeInvoiceList = asyncHandler(async (req, resp) => {
 
 export const partnerChargeInvoiceDetail = asyncHandler(async (req, resp) => {
     try {
-        const { invoice_id } = mergeParam(req);
+        const { invoice_id, station_id } = mergeParam(req);
         const { isValid, errors } = validateFields(mergeParam(req), { invoice_id: ['required'] });
         if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
@@ -292,6 +292,9 @@ export const partnerChargeInvoiceDetail = asyncHandler(async (req, resp) => {
             [invoice_id]
         );
         if (!invoiceData) {
+            return resp.json({ status: 0, code: 404, message: ['Invoice not found.'] });
+        }
+        if (station_id && String(invoiceData.station_id) !== String(station_id)) {
             return resp.json({ status: 0, code: 404, message: ['Invoice not found.'] });
         }
 

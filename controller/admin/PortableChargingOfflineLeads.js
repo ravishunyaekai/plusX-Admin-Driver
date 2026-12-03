@@ -7,8 +7,6 @@ import moment from 'moment';
 import generateUniqueId from 'generate-unique-id';
 import { sendAppDownloadWhatsAppOnceByMobile } from '../../whatsappService.js';
 
-import { makeInvoicePriceDetails } from '../driver/PortableChargerController.js';
-
 import dotenv from 'dotenv';
 dotenv.config();
 

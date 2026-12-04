@@ -1,17 +1,17 @@
 import dotenv from 'dotenv';
-import db from '../../config/db.js';
+import { findActiveClientByEmail } from '../../controller/admin/PartnerChargerClientController.js';
+import { scopedStationIds, denyStationScope } from '../../controller/partnerStation/clientScope.js';
 
 dotenv.config();
 
 /**
- * Station Master auth for protected /partner-station routes.
- * Expects: accesstoken header (CUSTOM_TOKEN), station_id + email in body.
- * Attaches req.stationMaster (includes station_id).
+ * CSMS auth for protected /partner routes.
+ * Expects: accesstoken header (CUSTOM_TOKEN) and email in body.
+ * A client may access every station in partner_client_station_map.
  */
 export const authenticateStationMaster = async (req, resp, next) => {
-    const station_id = req.body.station_id;
-    const email      = req.body.email;
-    const token      = req.headers.accesstoken;
+    const email = req.body.email;
+    const token = req.headers.accesstoken;
 
     if (!token) {
         return resp.json({ status: 401, message: 'Access token is missing' });
@@ -21,42 +21,49 @@ export const authenticateStationMaster = async (req, resp, next) => {
         return resp.status(403).json({ status: 403, message: 'Unauthorized access' });
     }
 
-    if (!station_id || !email) {
-        return resp.json({ status: 422, message: 'station_id and email are required' });
+    if (!email) {
+        return resp.json({ status: 422, message: 'email is required' });
     }
 
     try {
-        const [rows] = await db.execute(`
-            SELECT id, station_id, station_name, manager_email, station_status, status
-            FROM partner_charging_stations
-            WHERE station_id = ? AND manager_email = ? AND status = 1
-            LIMIT 1
-        `, [station_id, email]);
-
-        if (rows.length === 0) {
-            return resp.json({ status: 403, message: 'Unauthorized access or invalid station master' });
+        const client = await findActiveClientByEmail(email);
+        if (client) {
+            const station_ids = client.station_ids || [];
+            req.stationClient = {
+                id: client.id,
+                client_id: client.client_id,
+                client_name: client.client_name,
+                email: client.client_email,
+                station_ids,
+            };
+            req.stationMaster = {
+                id: client.id,
+                email: client.client_email,
+                station_id: station_ids[0] || null,
+                station_ids,
+                client_id: client.client_id,
+            };
+            const requested = String(req.body.station_id ?? '').trim();
+            if (requested && !station_ids.includes(requested)) {
+                return resp.json({ status: 0, code: 403, message: 'Unauthorized access to this station.' });
+            }
+            return next();
         }
 
-        if (rows[0].station_status && rows[0].station_status !== 'Active') {
-            return resp.json({
-                status: 0,
-                code: 403,
-                message: 'Station is not active. Please contact admin.',
-            });
-        }
-
-        req.stationMaster = rows[0];
-        next();
+        return resp.json({ status: 403, message: 'Unauthorized access or invalid client' });
     } catch (error) {
-        console.error('Station master authentication error:', error);
+        console.error('CSMS authentication error:', error);
         return resp.json({ status: 500, message: 'Internal server error' });
     }
 };
 
 export const assertStationScope = (req, station_id, resp) => {
-    if (req.stationMaster && req.stationMaster.station_id !== station_id) {
-        resp.json({ status: 0, code: 403, message: 'Unauthorized access to this station.' });
+    const scope = scopedStationIds(req, station_id);
+    if (scope.mode === 'denied') {
+        denyStationScope(resp);
         return false;
     }
     return true;
 };
+
+export { scopedStationIds, denyStationScope };

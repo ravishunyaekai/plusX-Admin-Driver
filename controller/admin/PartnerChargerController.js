@@ -1,4 +1,3 @@
-import bcrypt from 'bcryptjs';
 import moment from 'moment';
 import db from '../../config/db.js';
 import { mergeParam, formatDateTimeInQuery, formatDateInQuery, asyncHandler } from '../../utils.js';
@@ -6,7 +5,8 @@ import validateFields from '../../validation.js';
 import { queryDB, getPaginatedData, insertRecord, updateRecord } from '../../dbUtils.js';
 import { tryCatchErrorHandler } from '../../middleware/errorHandler.js';
 
-const STATION_TYPES = ['Public Station', 'Private Station'];
+const STATION_TYPES = ['Public Station', 'Private Station', 'Private Stations'];
+const INVESTED_BY_OPTIONS = ['Client', 'PlusX Electric'];
 
 const OPERATING_HOUR_WEEKDAYS = [
     'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
@@ -15,15 +15,20 @@ const OPERATING_HOUR_WEEKDAYS = [
 const STATION_STATUSES = ['Active', 'Inactive', 'Under Maintenance'];
 
 const CHARGING_TYPES = ['Free', 'Paid'];
-const CHARGING_MODES = ['auto', 'manual', 'Automatic', 'Manual'];
+const CHARGING_MODES = ['auto', 'manual', 'Automatic', 'Manual', 'Open', 'Userbase'];
+const CHARGING_MODES_STORED = ['auto', 'manual', 'Open', 'Userbase'];
+const IOT_TYPES = ['Occupancy Sensor', 'Metering Sensor'];
+const CONNECTION_TYPES = ['WiFi', 'Sim', 'Ethernet'];
 
 const normalizeChargingModeForStorage = (value) => {
     const key = String(value ?? '').trim().toLowerCase();
     if (key === 'automatic' || key === 'auto') return 'auto';
     if (key === 'manual') return 'manual';
+    if (key === 'open') return 'Open';
+    if (key === 'userbase' || key === 'user base' || key === 'user-base') return 'Userbase';
     return String(value ?? '').trim();
 };
-const CHARGER_STATUSES = ['Active', 'Inactive', 'Available', 'Faulty', 'Connection Pending'];
+const CHARGER_STATUSES = ['Active', 'Inactive', 'Available', 'Faulty', 'Connection Pending', 'Charging'];
 
 const normalizeStationStatus = (value) => {
     let v = String(value ?? '').trim();
@@ -74,7 +79,9 @@ export const appendCreatedAtRangeWhere = (whereField, whereValue, whereOperator,
 
 const STATION_DETAIL_COLUMNS = `
     station_id, station_name, station_type, emirates, address, latitude, longitude,
-    manager_name, manager_email, country_code, manager_contact_no,
+    country_code,
+    invested_by, invested_by_name, remarks, agreement_document,
+    plusx_revenue_share, customer_revenue_share,
     operating_hours, station_status, status,
     ${formatDateTimeInQuery(['created_at', 'updated_at'])}
 `;
@@ -106,8 +113,11 @@ const normalizeStationContactNumber = (contactNumber, countryCode) => {
 
 const CHARGER_DETAIL_COLUMNS = `
     charger_id, station_id, rated_power_kw, charging_type, unit_price, charging_mode,
+    overstay_charge_per_min, overstay_starts_in,
     manufacturer, model, serial_number, charger_type, connector_type, connector_count,
     input_supply, max_output_voltage_v, ${formatDateInQuery(['installation_date'])},
+    iot_type, iot_device_id, ${formatDateInQuery(['iot_installation_date'])},
+    connection_type, wifi_id, wifi_provider, mac_address, installed_by,
     sim_iccid, imei, charger_status, online, status,
     ${formatDateTimeInQuery(['created_at', 'updated_at'])}
 `;
@@ -414,9 +424,6 @@ const parseStationCoord = (value, kind = 'lat') => {
 };
 
 const parsePartnerStationBody = (body) => {
-    const manager_password = body.manager_password ?? body.master_password ?? body.password ?? '';
-    const confirm_password = body.confirm_password ?? body.confirmPassword ?? '';
-
     return {
         station_id: String(body.station_id ?? '').trim(),
         station_name: String(body.station_name ?? '').trim(),
@@ -425,25 +432,38 @@ const parsePartnerStationBody = (body) => {
         address: String(body.address ?? '').trim(),
         latitude: body.latitude,
         longitude: body.longitude,
-        manager_name: String(
-            body.manager_name ?? body.contact_person ?? body.operator_name ?? ''
-        ).trim(),
-        country_code: normalizeStationCountryCode(body.country_code),
-        manager_contact_no: normalizeStationContactNumber(
-            body.manager_contact_no ?? body.contact_number ?? body.contact_no ?? body.mobile,
-            body.country_code
-        ),
         operating_hours: null,
         station_status: normalizeStationStatus(
             body.station_status ?? body.admin_status ?? body.administrative_status ?? ''
         ) || 'Active',
-        manager_email: String(
-            body.manager_email ?? body.master_email ?? body.email_id ?? body.email ?? ''
-        ).trim(),
-        manager_password: String(manager_password),
-        confirm_password: String(confirm_password),
+        invested_by: String(body.invested_by ?? '').trim(),
+        invested_by_name: String(body.invested_by_name ?? '').trim(),
+        remarks: String(body.remarks ?? '').trim(),
+        plusx_revenue_share: body.plusx_revenue_share,
+        customer_revenue_share: body.customer_revenue_share,
         _rawBody: body,
     };
+};
+
+const parseRevenueShare = (value) => {
+    if (isBlank(value)) return { empty: true, valid: false, num: null };
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 0) return { empty: false, valid: false, num: null };
+    return { empty: false, valid: true, num: Math.round(num * 100) / 100 };
+};
+
+const agreementFilename = (req) => req.files?.agreement_document?.[0]?.filename
+    || req.files?.agreementDocs?.[0]?.filename
+    || null;
+
+const resolveAgreementDocument = (req, body) => {
+    const uploaded = agreementFilename(req);
+    if (uploaded) return uploaded;
+    if (Object.prototype.hasOwnProperty.call(body, 'agreement_document')) {
+        const value = String(body.agreement_document ?? '').trim();
+        return value || null;
+    }
+    return undefined;
 };
 
 const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
@@ -467,34 +487,19 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
     if (lng.empty) errors.push('Longitude is required.');
     else if (!lng.valid) errors.push('Longitude is invalid.');
 
-    requireField(fields.manager_name, 'Manager Name');
-
-    if (isBlank(fields.manager_email)) {
-        errors.push('Email ID is required.');
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.manager_email)) {
-        errors.push('Please enter a valid Email ID.');
+    requireField(fields.invested_by, 'Invested By');
+    if (!isBlank(fields.invested_by) && !INVESTED_BY_OPTIONS.includes(fields.invested_by)) {
+        errors.push('Invested By is invalid.');
     }
+    requireField(fields.invested_by_name, 'Name');
+    requireField(fields.remarks, 'Remarks');
 
-    if (isEdit) {
-        if (!isBlank(fields.manager_password)) {
-            if (fields.manager_password.length < 6) {
-                errors.push('Password must be at least 6 characters');
-            }
-            if (fields.manager_password !== fields.confirm_password) {
-                errors.push('Passwords do not match.');
-            }
-        }
-    } else {
-        requireField(fields.manager_password, 'Password');
-        if (!isBlank(fields.manager_password) && fields.manager_password.length < 6) {
-            errors.push('Password must be at least 6 characters');
-        }
-        requireField(fields.confirm_password, 'Confirm Password');
-        if (!isBlank(fields.manager_password) && !isBlank(fields.confirm_password)
-            && fields.manager_password !== fields.confirm_password) {
-            errors.push('Passwords do not match.');
-        }
-    }
+    const plusxShare = parseRevenueShare(fields.plusx_revenue_share);
+    const customerShare = parseRevenueShare(fields.customer_revenue_share);
+    if (plusxShare.empty) errors.push('PlusX Electric Revenue Share is required.');
+    else if (!plusxShare.valid) errors.push('PlusX Electric Revenue Share is invalid.');
+    if (customerShare.empty) errors.push('Customer Revenue Share is required.');
+    else if (!customerShare.valid) errors.push('Customer Revenue Share is invalid.');
 
     if (!isBlank(fields.station_type) && !STATION_TYPES.includes(fields.station_type)) {
         errors.push('Station Type is invalid.');
@@ -516,6 +521,8 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
         latitude: lat.num,
         longitude: lng.num,
         operating_hours: operatingValidation.storage,
+        plusx_revenue_share: plusxShare.valid ? plusxShare.num : null,
+        customer_revenue_share: customerShare.valid ? customerShare.num : null,
     };
 };
 
@@ -525,8 +532,10 @@ const parsePartnerChargerBody = (body) => ({
     rated_power_kw: body.rated_power_kw ?? body.rated_power ?? body.ratedPowerKw,
     charging_type: String(body.charging_type ?? body.chargingType ?? 'Free').trim(),
     unit_price: body.unit_price ?? body.unitPrice ?? body.unit_price_aed,
+    overstay_charge_per_min: body.overstay_charge_per_min ?? body.overstayCharges,
+    overstay_starts_in: body.overstay_starts_in ?? body.overstayStart,
     charging_mode: normalizeChargingModeForStorage(
-        body.charging_mode ?? body.chargingMode ?? 'auto'
+        body.charging_mode ?? body.chargingMode ?? ''
     ),
     manufacturer: String(body.manufacturer ?? '').trim(),
     model: String(body.model ?? '').trim(),
@@ -542,6 +551,14 @@ const parsePartnerChargerBody = (body) => ({
     installation_date: body.installation_date ?? body.installationDate,
     sim_iccid: String(body.sim_iccid ?? body.simIccid ?? '').trim() || null,
     imei: String(body.imei ?? body.imei_number ?? body.imeiNumber ?? '').trim() || null,
+    iot_type: String(body.iot_type ?? '').trim() || null,
+    iot_device_id: String(body.iot_device_id ?? body.device_id ?? '').trim() || null,
+    iot_installation_date: body.iot_installation_date ?? body.iotInstDate ?? null,
+    connection_type: String(body.connection_type ?? '').trim() || null,
+    wifi_id: String(body.wifi_id ?? '').trim() || null,
+    wifi_provider: String(body.wifi_provider ?? '').trim() || null,
+    mac_address: String(body.mac_address ?? '').trim() || null,
+    installed_by: String(body.installed_by ?? '').trim() || null,
     charger_status: normalizeChargerStatus(
         body.charger_status ?? body.admin_status ?? body.initial_administrative_status ?? ''
     ) || 'Available',
@@ -624,8 +641,33 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
     }
     const chargingModeStored = normalizeChargingModeForStorage(fields.charging_mode);
     fields.charging_mode = chargingModeStored;
-    if (!isBlank(fields.charging_mode) && !['auto', 'manual'].includes(fields.charging_mode)) {
+    if (!isBlank(fields.charging_mode) && !CHARGING_MODES_STORED.includes(fields.charging_mode)) {
         errors.push('Charging Mode is invalid.');
+    }
+    if (!isBlank(fields.iot_type) && !IOT_TYPES.includes(fields.iot_type)) {
+        errors.push('IoT Type is invalid.');
+    }
+    if (!isBlank(fields.connection_type) && !CONNECTION_TYPES.includes(fields.connection_type)) {
+        errors.push('Connection is invalid.');
+    }
+
+    const parseOptionalNumber = (value, label) => {
+        if (isBlank(value)) return { empty: true, valid: true, num: null };
+        const num = Number(value);
+        if (!Number.isFinite(num) || num < 0) {
+            errors.push(`${label} is invalid.`);
+            return { empty: false, valid: false, num: null };
+        }
+        return { empty: false, valid: true, num };
+    };
+
+    const overstayCharge = parseOptionalNumber(fields.overstay_charge_per_min, 'Overstay Charges');
+    const overstayStart = parseOptionalNumber(fields.overstay_starts_in, 'Overstay Starts in');
+    const iotInstallation = isBlank(fields.iot_installation_date)
+        ? { empty: true, valid: true, sqlDate: null }
+        : parseInstallationDate(fields.iot_installation_date);
+    if (!iotInstallation.empty && !iotInstallation.valid) {
+        errors.push('IoT Installation Date is invalid.');
     }
     if (!isBlank(fields.charger_status) && !CHARGER_STATUSES.includes(fields.charger_status)) {
         errors.push('Charger Status is invalid.');
@@ -643,6 +685,8 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
                 errors.push('Unit Price is invalid.');
             }
         }
+        if (overstayCharge.empty) errors.push('Overstay Charges is required when Charging Type is Paid.');
+        if (overstayStart.empty) errors.push('Overstay Start is required when Charging Type is Paid.');
     }
 
     const rated_power_kw = Number(fields.rated_power_kw);
@@ -658,6 +702,9 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         installation_date: installation.sqlDate,
         unit_price: chargingType === 'Paid' ? unit_price : null,
         charging_type: chargingType || 'Free',
+        overstay_charge_per_min: chargingType === 'Paid' && overstayCharge.valid ? overstayCharge.num : null,
+        overstay_starts_in: chargingType === 'Paid' && overstayStart.valid ? overstayStart.num : null,
+        iot_installation_date: iotInstallation.valid ? iotInstallation.sqlDate : null,
     };
 };
 
@@ -684,22 +731,11 @@ async function assertStationExists(station_id, resp) {
     return true;
 }
 
-async function checkDuplicateStation(station_id, manager_email, excludeStationId = null) {
+async function checkDuplicateStation(station_id, excludeStationId = null) {
     let sql = `
         SELECT 'station_id' AS field FROM partner_charging_stations
         WHERE station_id = ? AND status = 1`;
     const params = [station_id];
-
-    if (excludeStationId) {
-        sql += ` AND station_id != ?`;
-        params.push(excludeStationId);
-    }
-
-    sql += `
-        UNION
-        SELECT 'manager_email' AS field FROM partner_charging_stations
-        WHERE manager_email = ? AND status = 1`;
-    params.push(manager_email);
 
     if (excludeStationId) {
         sql += ` AND station_id != ?`;
@@ -839,7 +875,7 @@ export const partnerStationList = async (req, resp) => {
         const params = {
             tableName: ' partner_charging_stations AS ps',
             columns: `ps.station_id, ps.station_name, ps.station_type, ps.emirates, ps.country_code,
-                ps.manager_contact_no, ps.station_status,
+                ps.station_status,
                 (SELECT COUNT(*) FROM partner_chargers AS pc
                     WHERE pc.station_id = ps.station_id AND pc.status = 1) AS charger_count`,
             sortColumn: 'ps.id',
@@ -923,33 +959,29 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
             station_type,
             emirates,
             address,
-            manager_name,
-            country_code,
-            manager_contact_no,
             station_status,
-            manager_email,
-            manager_password,
+            invested_by,
+            invested_by_name,
+            remarks,
         } = fields;
-        const { latitude, longitude, operating_hours } = validation;
+        const {
+            latitude, longitude, operating_hours, plusx_revenue_share, customer_revenue_share,
+        } = validation;
 
         const station_id = await generateNextStationId();
 
-        const dupFields = await checkDuplicateStation(station_id, manager_email);
+        const dupFields = await checkDuplicateStation(station_id);
         if (dupFields.includes('station_id')) {
             return resp.json({ status: 0, code: 500, message: ['Could not allocate Station ID. Please try again.'] });
         }
-        if (dupFields.includes('manager_email')) {
-            return resp.json({ status: 0, code: 422, message: ['Manager email already exists'] });
-        }
-
-        const hashed = await bcrypt.hash(manager_password, 10);
 
         const insert = await insertRecord(
             'partner_charging_stations',
             [
                 'station_id', 'station_name', 'station_type', 'emirates', 'address',
-                'latitude', 'longitude', 'manager_name', 'manager_email', 'country_code',
-                'manager_contact_no', 'manager_password', 'operating_hours', 'station_status', 'status',
+                'latitude', 'longitude', 'operating_hours', 'station_status', 'status',
+                'invested_by', 'invested_by_name', 'remarks', 'agreement_document',
+                'plusx_revenue_share', 'customer_revenue_share',
             ],
             [
                 station_id,
@@ -959,14 +991,15 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
                 address,
                 latitude,
                 longitude,
-                manager_name,
-                manager_email,
-                country_code,
-                manager_contact_no,
-                hashed,
                 operating_hours,
                 station_status,
                 1,
+                invested_by,
+                invested_by_name,
+                remarks,
+                resolveAgreementDocument(req, body) ?? null,
+                plusx_revenue_share,
+                customer_revenue_share,
             ]
         );
 
@@ -1001,25 +1034,20 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
             station_type,
             emirates,
             address,
-            manager_name,
-            country_code,
-            manager_contact_no,
             station_status,
-            manager_email,
-            manager_password,
+            invested_by,
+            invested_by_name,
+            remarks,
         } = fields;
-        const { latitude, longitude, operating_hours } = validation;
+        const {
+            latitude, longitude, operating_hours, plusx_revenue_share, customer_revenue_share,
+        } = validation;
 
         const exists = await queryDB(
             `SELECT id FROM partner_charging_stations WHERE station_id = ? AND status = 1`,
             [station_id]
         );
         if (!exists) return resp.json({ status: 0, code: 404, message: ['Station not found.'] });
-
-        const dupFields = await checkDuplicateStation(station_id, manager_email, station_id);
-        if (dupFields.includes('manager_email')) {
-            return resp.json({ status: 0, code: 422, message: ['Manager email already exists'] });
-        }
 
         const updates = {
             station_name,
@@ -1028,17 +1056,17 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
             address,
             latitude,
             longitude,
-            manager_name,
-            country_code,
-            manager_contact_no,
             operating_hours,
             station_status,
-            manager_email,
+            invested_by,
+            invested_by_name,
+            remarks,
+            plusx_revenue_share,
+            customer_revenue_share,
         };
 
-        if (!isBlank(manager_password)) {
-            updates.manager_password = await bcrypt.hash(manager_password, 10);
-        }
+        const agreement = resolveAgreementDocument(req, body);
+        if (agreement !== undefined) updates.agreement_document = agreement;
 
         await updateRecord('partner_charging_stations', updates, ['station_id'], [station_id]);
 
@@ -1154,9 +1182,12 @@ export const partnerChargerDetail = asyncHandler(async (req, resp) => {
 
     const charger = await queryDB(
         `SELECT pc.charger_id, pc.station_id, ps.station_name, pc.rated_power_kw, pc.charging_type,
-            pc.unit_price, pc.charging_mode, pc.manufacturer, pc.model, pc.serial_number,
+            pc.unit_price, pc.charging_mode, pc.overstay_charge_per_min, pc.overstay_starts_in,
+            pc.manufacturer, pc.model, pc.serial_number,
             pc.charger_type, pc.connector_type, pc.connector_count, pc.input_supply,
             pc.max_output_voltage_v, ${formatDateInQuery(['pc.installation_date'])},
+            pc.iot_type, pc.iot_device_id, ${formatDateInQuery(['pc.iot_installation_date'])},
+            pc.connection_type, pc.wifi_id, pc.wifi_provider, pc.mac_address, pc.installed_by,
             pc.sim_iccid, pc.imei, pc.charger_status, pc.online, pc.status,
             ${formatDateTimeInQuery(['pc.created_at', 'pc.updated_at'])}
          FROM partner_chargers AS pc
@@ -1195,6 +1226,13 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             imei,
             charging_mode,
             charger_status,
+            iot_type,
+            iot_device_id,
+            connection_type,
+            wifi_id,
+            wifi_provider,
+            mac_address,
+            installed_by,
         } = fields;
         const {
             rated_power_kw,
@@ -1203,6 +1241,9 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             installation_date,
             unit_price,
             charging_type,
+            overstay_charge_per_min,
+            overstay_starts_in,
+            iot_installation_date,
         } = validation;
 
         if (!(await assertStationExists(station_id, resp))) return;
@@ -1215,8 +1256,11 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             'partner_chargers',
             [
                 'charger_id', 'station_id', 'rated_power_kw', 'charging_type', 'unit_price', 'charging_mode',
+                'overstay_charge_per_min', 'overstay_starts_in',
                 'manufacturer', 'model', 'serial_number', 'charger_type', 'connector_type', 'connector_count',
                 'input_supply', 'max_output_voltage_v', 'installation_date', 'sim_iccid', 'imei',
+                'iot_type', 'iot_device_id', 'iot_installation_date',
+                'connection_type', 'wifi_id', 'wifi_provider', 'mac_address', 'installed_by',
                 'charger_status', 'status',
             ],
             [
@@ -1226,6 +1270,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
                 charging_type,
                 unit_price,
                 charging_mode,
+                overstay_charge_per_min,
+                overstay_starts_in,
                 manufacturer,
                 model,
                 serial_number,
@@ -1237,6 +1283,14 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
                 installation_date,
                 sim_iccid,
                 imei,
+                iot_type,
+                iot_device_id,
+                iot_installation_date,
+                connection_type,
+                wifi_id,
+                wifi_provider,
+                mac_address,
+                installed_by,
                 charger_status,
                 1,
             ]
@@ -1280,6 +1334,13 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             imei,
             charging_mode,
             charger_status,
+            iot_type,
+            iot_device_id,
+            connection_type,
+            wifi_id,
+            wifi_provider,
+            mac_address,
+            installed_by,
         } = fields;
         const {
             rated_power_kw,
@@ -1288,6 +1349,9 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             installation_date,
             unit_price,
             charging_type,
+            overstay_charge_per_min,
+            overstay_starts_in,
+            iot_installation_date,
         } = validation;
 
         const exists = await queryDB(
@@ -1316,6 +1380,16 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             sim_iccid,
             imei,
             charger_status,
+            overstay_charge_per_min,
+            overstay_starts_in,
+            iot_type,
+            iot_device_id,
+            iot_installation_date,
+            connection_type,
+            wifi_id,
+            wifi_provider,
+            mac_address,
+            installed_by,
         };
 
         await updateRecord('partner_chargers', updates, ['charger_id'], [charger_id]);

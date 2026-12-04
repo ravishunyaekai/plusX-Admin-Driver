@@ -3,6 +3,7 @@ import { formatDateTimeInQuery, mergeParam, asyncHandler } from '../../utils.js'
 import { queryDB } from '../../dbUtils.js';
 import validateFields from '../../validation.js';
 import { assertStationScope } from '../../middleware/partnerStation/authenticationMiddleware.js';
+import { scopedStationIds, denyStationScope, emptyPagedList, sqlInPlaceholders } from './clientScope.js';
 import moment from 'moment';
 import { resolvePartnerListCreatedAtRange } from '../admin/PartnerChargerController.js';
 import {
@@ -24,14 +25,16 @@ export const sessionList = asyncHandler(async (req, resp) => {
         status = '',
     } = mergeParam(req);
 
-    const { isValid, errors } = validateFields(mergeParam(req), { station_id: ['required'] });
-    if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
-    if (!assertStationScope(req, station_id, resp)) return;
+    const scope = scopedStationIds(req, station_id);
+    if (scope.mode === 'denied') return denyStationScope(resp);
+    if (scope.mode === 'empty' || !scope.ids?.length) {
+        return emptyPagedList(resp, 'Session list fetched successfully!');
+    }
 
     const limit = 10;
     const offset = (Math.max(Number(page_no), 1) - 1) * limit;
-    const params = [String(station_id).trim()];
-    let where = ' WHERE g.station_id = ? ';
+    const params = [...scope.ids];
+    let where = ` WHERE g.station_id IN (${sqlInPlaceholders(scope.ids)}) `;
 
     if (search_text) {
         const like = `%${String(search_text).trim()}%`;
@@ -108,7 +111,6 @@ export const sessionDetails = asyncHandler(async (req, resp) => {
     }
 
     const { isValid, errors } = validateFields(body, {
-        station_id: ['required'],
         charger_id: ['required'],
     });
     if (!session_id) {
@@ -117,7 +119,6 @@ export const sessionDetails = asyncHandler(async (req, resp) => {
     if (!isValid || !session_id) {
         return resp.json({ status: 0, code: 422, message: errors });
     }
-    if (!assertStationScope(req, station_id, resp)) return;
 
     const summary = await queryDB(
         `
@@ -138,9 +139,13 @@ export const sessionDetails = asyncHandler(async (req, resp) => {
         `,
         [charger_id, session_id]
     );
-    if (!summary || String(summary.station_id) !== String(station_id).trim()) {
+    if (!summary) {
         return resp.json({ status: 0, code: 404, message: ['Session not found.'] });
     }
+    if (station_id && String(summary.station_id) !== String(station_id).trim()) {
+        return resp.json({ status: 0, code: 404, message: ['Session not found.'] });
+    }
+    if (!assertStationScope(req, summary.station_id, resp)) return;
 
     const [events] = await db.execute(
         `

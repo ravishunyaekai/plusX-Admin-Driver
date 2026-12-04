@@ -36,6 +36,7 @@ export async function listPartnerSessionHistoryAlerts({
     search_text = '',
     status = '',
     station_id = '',
+    station_ids = null,
     start_date = '',
     end_date = '',
     limit = 10,
@@ -45,7 +46,10 @@ export async function listPartnerSessionHistoryAlerts({
     const params = [];
     let where = ` WHERE ${SESSION_ALERT_ERROR_PREDICATE} `;
 
-    if (station_id) {
+    if (Array.isArray(station_ids) && station_ids.length) {
+        where += ` AND pc.station_id IN (${station_ids.map(() => '?').join(', ')})`;
+        params.push(...station_ids);
+    } else if (station_id) {
         where += ' AND pc.station_id = ?';
         params.push(String(station_id).trim());
     }
@@ -96,13 +100,16 @@ export async function listPartnerSessionHistoryAlerts({
     };
 }
 
-export async function getPartnerSessionHistoryAlertById(alertId, { station_id = '' } = {}) {
+export async function getPartnerSessionHistoryAlertById(alertId, { station_id = '', station_ids = null } = {}) {
     const id = Number(alertId);
     if (!Number.isFinite(id) || id <= 0) return null;
 
     const params = [id];
     let where = ` WHERE sh.id = ? AND ${SESSION_ALERT_ERROR_PREDICATE} `;
-    if (station_id) {
+    if (Array.isArray(station_ids) && station_ids.length) {
+        where += ` AND pc.station_id IN (${station_ids.map(() => '?').join(', ')})`;
+        params.push(...station_ids);
+    } else if (station_id) {
         where += ' AND pc.station_id = ?';
         params.push(String(station_id).trim());
     }

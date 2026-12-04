@@ -18,6 +18,7 @@ import {
     partnerInvoiceDetailSelect,
     partnerInvoiceListColumns,
 } from './partnerChargerInvoiceDb.js';
+import { scopedStationIds, denyStationScope, emptyPagedList } from '../partnerStation/clientScope.js';
 
 export const partnerCustomerSearch = asyncHandler(async (req, resp) => {
     const { search, station_id } = mergeParam(req);
@@ -220,7 +221,20 @@ export const partnerChargeInvoiceList = asyncHandler(async (req, resp) => {
         const whereValues = [];
         const whereOperators = [];
 
-        if (station_id) {
+        if (req.stationClient) {
+            const scope = scopedStationIds(req, station_id);
+            if (scope.mode === 'denied') return denyStationScope(resp);
+            if (scope.mode === 'empty') return emptyPagedList(resp, 'Invoice list fetched successfully!');
+            if (scope.ids?.length === 1) {
+                whereFields.push('station_id');
+                whereValues.push(scope.ids[0]);
+                whereOperators.push('=');
+            } else if (scope.ids?.length > 1) {
+                whereFields.push('station_id');
+                whereValues.push(scope.ids);
+                whereOperators.push('IN');
+            }
+        } else if (station_id) {
             whereFields.push('station_id');
             whereValues.push(station_id);
             whereOperators.push('=');
@@ -296,6 +310,10 @@ export const partnerChargeInvoiceDetail = asyncHandler(async (req, resp) => {
         }
         if (station_id && String(invoiceData.station_id) !== String(station_id)) {
             return resp.json({ status: 0, code: 404, message: ['Invoice not found.'] });
+        }
+        if (req.stationClient) {
+            const scope = scopedStationIds(req, invoiceData.station_id);
+            if (scope.mode === 'denied') return denyStationScope(resp);
         }
 
         let sessions = [];

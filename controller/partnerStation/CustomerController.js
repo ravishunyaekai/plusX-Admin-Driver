@@ -3,6 +3,7 @@ import { formatDateTimeInQuery, mergeParam, asyncHandler } from '../../utils.js'
 import { queryDB, getPaginatedData } from '../../dbUtils.js';
 import validateFields from '../../validation.js';
 import { assertStationScope } from '../../middleware/partnerStation/authenticationMiddleware.js';
+import { scopedStationIds, denyStationScope, emptyPagedList } from './clientScope.js';
 import { appendCreatedAtRangeWhere } from '../admin/PartnerChargerController.js';
 
 const CUSTOMER_TABLE = 'partner_charger_customers';
@@ -43,13 +44,22 @@ export const customerList = asyncHandler(async (req, resp) => {
     } = mergeParam(req);
     const chargerIdFilter = String(charger_id ?? '').trim();
 
-    const { isValid, errors } = validateFields(mergeParam(req), { station_id: ['required'] });
-    if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
-    if (!assertStationScope(req, station_id, resp)) return;
+    const scope = scopedStationIds(req, station_id);
+    if (scope.mode === 'denied') return denyStationScope(resp);
+    if (scope.mode === 'empty') return emptyPagedList(resp, 'Customer list fetched successfully!');
 
-    const whereField = ['c.station_id', 'c.status'];
-    const whereValue = [station_id, 1];
-    const whereOperator = ['=', '='];
+    const whereField = ['c.status'];
+    const whereValue = [1];
+    const whereOperator = ['='];
+    if (scope.ids?.length === 1) {
+        whereField.push('c.station_id');
+        whereValue.push(scope.ids[0]);
+        whereOperator.push('=');
+    } else if (scope.ids?.length > 1) {
+        whereField.push('c.station_id');
+        whereValue.push(scope.ids);
+        whereOperator.push('IN');
+    }
     if (chargerIdFilter) {
         whereField.push('pcm.charger_id');
         whereValue.push(chargerIdFilter);
@@ -92,11 +102,9 @@ export const customerDetails = asyncHandler(async (req, resp) => {
     const { station_id, customer_id } = mergeParam(req);
 
     const { isValid, errors } = validateFields(mergeParam(req), {
-        station_id: ['required'],
         customer_id: ['required'],
     });
     if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
-    if (!assertStationScope(req, station_id, resp)) return;
 
     const customer = await queryDB(
         `SELECT c.customer_id, c.customer_name, c.country_code, c.mobile_number, c.email, c.emirates,
@@ -105,10 +113,14 @@ export const customerDetails = asyncHandler(async (req, resp) => {
             ${formatDateTimeInQuery(['c.created_at', 'c.updated_at'])}
          FROM ${CUSTOMER_TABLE} AS c
          LEFT JOIN partner_charging_stations AS ps ON ps.station_id = c.station_id AND ps.status = 1
-         WHERE c.customer_id = ? AND c.station_id = ? AND c.status = 1`,
-        [customer_id, station_id]
+         WHERE c.customer_id = ? AND c.status = 1`,
+        [customer_id]
     );
     if (!customer) return resp.json({ status: 0, code: 404, message: ['Customer not found.'] });
+    if (station_id && String(customer.station_id) !== String(station_id).trim()) {
+        return resp.json({ status: 0, code: 404, message: ['Customer not found.'] });
+    }
+    if (!assertStationScope(req, customer.station_id, resp)) return;
 
     customer.chargers = await loadCustomerChargers(customer_id);
     customer.vehicles = await loadCustomerVehicles(customer_id);

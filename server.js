@@ -55,7 +55,7 @@ app.use('/admin', adminRoutes);
 app.use('/driver', driverRoutes);
 // Community manager APIs (login, dashboard, community details, residents — scoped by community_id)
 app.use('/community', communityRoutes);
-// Station Master portal APIs (credentials on partner_charging_stations.manager_*)
+// CSMS portal APIs (client email/password; stations from partner_client_station_map)
 app.use('/partner', partnerStationRoutes);
 
 // ---------------------------------------------------------------------------

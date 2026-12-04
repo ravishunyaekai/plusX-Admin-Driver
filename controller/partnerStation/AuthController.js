@@ -6,6 +6,8 @@ import { formatDateTimeInQuery, mergeParam, asyncHandler } from '../../utils.js'
 import validateFields from '../../validation.js';
 import { assertStationScope } from '../../middleware/partnerStation/authenticationMiddleware.js';
 import { enrichPartnerStationRecord } from '../admin/PartnerChargerController.js';
+import { findActiveClientByEmail } from '../admin/PartnerChargerClientController.js';
+import { scopedStationIds, denyStationScope, sqlInPlaceholders } from './clientScope.js';
 
 const DASHBOARD_COUNT_CARD_META = [
     { key: 'total_chargers', label: 'Total Chargers' },
@@ -31,70 +33,61 @@ export const login = async (req, resp) => {
         });
         if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
-        const [rows] = await db.execute(`
-            SELECT
-                id, station_id, station_name, manager_email, manager_password,
-                station_status, emirates, address, country_code, manager_contact_no, status,
-                ${formatDateTimeInQuery(['created_at', 'updated_at'])}
-            FROM partner_charging_stations
-            WHERE manager_email = ? AND status = 1
-            LIMIT 1
-        `, [email]);
+        const client = await findActiveClientByEmail(email);
+        if (client) {
+            const isMatch = await bcrypt.compare(password, client.password);
+            if (!isMatch) {
+                return resp.status(200).json({ status: 0, code: 200, message: 'Invalid password' });
+            }
+            if (!client.station_ids?.length) {
+                return resp.status(200).json({
+                    status: 0,
+                    code: 200,
+                    message: 'No stations are assigned to this client.',
+                });
+            }
 
-        if (rows.length === 0) {
-            return resp.status(200).json({ status: 0, code: 200, message: 'Invalid email' });
-        }
+            const first = client.stations[0];
+            const token = jwt.sign(
+                {
+                    id: client.id,
+                    client_id: client.client_id,
+                    station_ids: client.station_ids,
+                    email: client.client_email,
+                    role: 'partner_client',
+                },
+                process.env.JWT_SECRET,
+                { expiresIn: '1h' }
+            );
 
-        const station = rows[0];
+            resp.cookie('partnerStationAuthToken', token, {
+                httpOnly: true,
+                secure: process.env.NODE_ENV === 'production',
+                sameSite: 'None',
+                maxAge: 3600000,
+            });
 
-        if (station.station_status && station.station_status !== 'Active') {
             return resp.status(200).json({
-                status: 0,
+                status: 1,
                 code: 200,
-                message: 'Station account is inactive. Please contact admin.',
+                message: 'Login successful',
+                userDetails: {
+                    id: client.id,
+                    client_id: client.client_id,
+                    client_name: client.client_name,
+                    station_id: first.station_id,
+                    station_name: first.station_name,
+                    station_ids: client.station_ids,
+                    stations: client.stations,
+                    email: client.client_email,
+                    contact_number: client.mobile_number,
+                    country_code: client.country_code,
+                },
+                Token: process.env.CUSTOM_TOKEN,
             });
         }
 
-        const isMatch = await bcrypt.compare(password, station.manager_password);
-        if (!isMatch) {
-            return resp.status(200).json({ status: 0, code: 200, message: 'Invalid password' });
-        }
-
-        const token = jwt.sign(
-            {
-                id: station.id,
-                station_id: station.station_id,
-                email: station.manager_email,
-                role: 'partner_station_master',
-            },
-            process.env.JWT_SECRET,
-            { expiresIn: '1h' }
-        );
-
-        resp.cookie('partnerStationAuthToken', token, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
-            sameSite: 'None',
-            maxAge: 3600000,
-        });
-
-        delete station.manager_password;
-
-        return resp.status(200).json({
-            status: 1,
-            code: 200,
-            message: 'Login successful',
-            userDetails: {
-                station_id: station.station_id,
-                station_name: station.station_name,
-                email: station.manager_email,
-                emirates: station.emirates,
-                address: station.address,
-                country_code: station.country_code,
-                manager_contact_no: station.manager_contact_no,
-            },
-            Token: process.env.CUSTOM_TOKEN,
-        });
+        return resp.status(200).json({ status: 0, code: 200, message: 'Invalid email' });
     } catch (error) {
         console.error('Station master login error:', error);
         return resp.status(500).json({
@@ -114,12 +107,9 @@ export const logout = async (req, resp) => {
     }
 
     try {
-        const [rows] = await db.execute(
-            'SELECT id FROM partner_charging_stations WHERE manager_email = ? AND status = 1',
-            [email]
-        );
-        if (rows.length === 0) {
-            return resp.json({ status: 0, message: 'Station master not found.' });
+        const client = await findActiveClientByEmail(email);
+        if (!client) {
+            return resp.json({ status: 0, message: 'Client not found.' });
         }
 
         resp.clearCookie('partnerStationAuthToken');
@@ -139,7 +129,8 @@ export const stationDetails = asyncHandler(async (req, resp) => {
     const [rows] = await db.execute(`
         SELECT
             station_id, station_name, station_type, emirates, address, latitude, longitude,
-            manager_name, manager_email, country_code, manager_contact_no,
+            country_code, invested_by, invested_by_name, remarks, agreement_document,
+            plusx_revenue_share, customer_revenue_share,
             operating_hours, station_status,
             (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1) AS charger_count,
             ${formatDateTimeInQuery(['created_at', 'updated_at'])}
@@ -161,13 +152,53 @@ export const stationDetails = asyncHandler(async (req, resp) => {
 });
 
 /** Station master dashboard — charger counts + map pin for the logged-in station. */
+export const clientStationList = asyncHandler(async (req, resp) => {
+    const scope = scopedStationIds(req, mergeParam(req).station_id);
+    if (scope.mode === 'denied') return denyStationScope(resp);
+    const ids = scope.ids || [];
+    if (!ids.length) {
+        return resp.json({
+            status: 1,
+            code: 200,
+            message: ['Station list fetched successfully!'],
+            data: [],
+            total: 0,
+            total_page: 1,
+        });
+    }
+
+    const [rows] = await db.execute(`
+        SELECT
+            ps.station_id, ps.station_name, ps.station_type, ps.emirates AS city,
+            ps.station_status, ps.station_status AS status,
+            (SELECT COUNT(*) FROM partner_chargers AS pc
+                WHERE pc.station_id = ps.station_id AND pc.status = 1) AS charger_count,
+            (SELECT COUNT(*) FROM partner_chargers AS pc
+                WHERE pc.station_id = ps.station_id AND pc.status = 1) AS chargers
+        FROM partner_charging_stations AS ps
+        WHERE ps.status = 1 AND ps.station_id IN (${sqlInPlaceholders(ids)})
+        ORDER BY ps.station_name ASC
+    `, ids);
+
+    return resp.json({
+        status: 1,
+        code: 200,
+        message: ['Station list fetched successfully!'],
+        data: rows,
+        total: rows.length,
+        total_page: 1,
+    });
+});
+
 export const getDashboardData = asyncHandler(async (req, resp) => {
     const { station_id } = mergeParam(req);
-    const { isValid, errors } = validateFields(mergeParam(req), { station_id: ['required'] });
-    if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
-    if (!assertStationScope(req, station_id, resp)) return;
-
-    const sid = String(station_id).trim();
+    const scope = scopedStationIds(req, station_id);
+    if (scope.mode === 'denied') return denyStationScope(resp);
+    const ids = scope.ids || [];
+    if (!ids.length) {
+        return resp.json({ status: 0, code: 404, message: 'Station not found.' });
+    }
+    const placeholders = sqlInPlaceholders(ids);
 
     const [countRows] = await db.execute(`
         SELECT
@@ -176,8 +207,8 @@ export const getDashboardData = asyncHandler(async (req, resp) => {
             COALESCE(SUM(charger_status = 'Connection Pending'), 0) AS connection_pending,
             COALESCE(SUM(charger_status = 'Faulty'), 0) AS faulty_chargers
         FROM partner_chargers
-        WHERE station_id = ? AND status = 1
-    `, [sid]);
+        WHERE station_id IN (${placeholders}) AND status = 1
+    `, ids);
 
     const [stationRows] = await db.execute(`
         SELECT
@@ -186,9 +217,8 @@ export const getDashboardData = asyncHandler(async (req, resp) => {
             (SELECT COUNT(*) FROM partner_chargers AS pc
                 WHERE pc.station_id = ps.station_id AND pc.status = 1) AS charger_count
         FROM partner_charging_stations AS ps
-        WHERE ps.station_id = ? AND ps.status = 1
-        LIMIT 1
-    `, [sid]);
+        WHERE ps.station_id IN (${placeholders}) AND ps.status = 1
+    `, ids);
 
     if (!stationRows.length) {
         return resp.json({ status: 0, code: 404, message: 'Station not found.' });

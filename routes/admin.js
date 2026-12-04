@@ -53,6 +53,10 @@ import {
 } from '../controller/admin/PartnerChargerController.js';
 
 import {
+    partnerClientList, partnerClientDetail, partnerClientAdd, partnerClientEdit,
+} from '../controller/admin/PartnerChargerClientController.js';
+
+import {
     partnerChargerSessionList, partnerChargerSessionDetail, partnerChargerAlertList, partnerChargerAlertDetail, partnerChargerAlertUpdate
 } from '../controller/admin/PartnerChargerSessionController.js';
  
@@ -348,6 +352,10 @@ const adminRoutes = [
     { method: 'post', path: '/partner-charger-add',       handler: partnerChargerAdd },
     { method: 'post', path: '/partner-charger-edit',      handler: partnerChargerEdit },
     { method: 'post', path: '/partner-chargers-by-station', handler: partnerChargersByStation },
+    { method: 'post', path: '/partner-client-list',      handler: partnerClientList },
+    { method: 'post', path: '/partner-client-details',   handler: partnerClientDetail },
+    { method: 'post', path: '/partner-client-add',       handler: partnerClientAdd },
+    { method: 'post', path: '/partner-client-edit',      handler: partnerClientEdit },
     { method: 'post', path: '/partner-customer-form-data', handler: partnerCustomerFormData },
     { method: 'post', path: '/partner-customer-list',    handler: partnerCustomerList },
     { method: 'post', path: '/partner-customer-details', handler: partnerCustomerDetail },
@@ -412,6 +420,9 @@ const uploadRules = {
     '/portable-charging-edit-offline-booking' : { 
         folder: 'pod-offline-proof', fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 
     },
+
+    '/partner-station-add'  : { folder: 'partner-station-agreements', fields: ['agreement_document', 'agreementDocs'], maxCount: 1 },
+    '/partner-station-edit' : { folder: 'partner-station-agreements', fields: ['agreement_document', 'agreementDocs'], maxCount: 1 },
 };
 
 adminRoutes.forEach(({ method, path, handler }) => {

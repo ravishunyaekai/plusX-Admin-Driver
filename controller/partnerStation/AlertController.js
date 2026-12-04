@@ -1,6 +1,6 @@
 import { mergeParam, asyncHandler } from '../../utils.js';
 import validateFields from '../../validation.js';
-import { assertStationScope } from '../../middleware/partnerStation/authenticationMiddleware.js';
+import { scopedStationIds, denyStationScope, emptyPagedList } from './clientScope.js';
 import {
     getPartnerSessionHistoryAlertById,
     listPartnerSessionHistoryAlerts,
@@ -17,15 +17,15 @@ export const alertList = asyncHandler(async (req, resp) => {
         end_date = '',
     } = mergeParam(req);
 
-    const { isValid, errors } = validateFields(mergeParam(req), { station_id: ['required'] });
-    if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
-    if (!assertStationScope(req, station_id, resp)) return;
+    const scope = scopedStationIds(req, station_id);
+    if (scope.mode === 'denied') return denyStationScope(resp);
+    if (scope.mode === 'empty') return emptyPagedList(resp, 'Alert list fetched successfully!');
 
     const result = await listPartnerSessionHistoryAlerts({
         page_no,
         search_text,
         status,
-        station_id,
+        station_ids: scope.ids,
         start_date,
         end_date,
         limit: 10,
@@ -44,13 +44,13 @@ export const alertList = asyncHandler(async (req, resp) => {
 export const alertDetails = asyncHandler(async (req, resp) => {
     const { station_id, alert_id } = mergeParam(req);
     const { isValid, errors } = validateFields(mergeParam(req), {
-        station_id: ['required'],
         alert_id: ['required'],
     });
     if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
-    if (!assertStationScope(req, station_id, resp)) return;
 
-    const row = await getPartnerSessionHistoryAlertById(alert_id, { station_id });
+    const scope = scopedStationIds(req, station_id);
+    if (scope.mode === 'denied') return denyStationScope(resp);
+    const row = await getPartnerSessionHistoryAlertById(alert_id, { station_ids: scope.ids });
     if (!row) {
         return resp.json({ status: 0, code: 404, message: ['Alert not found.'] });
     }

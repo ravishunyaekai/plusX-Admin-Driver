@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { adminAuthorization } from '../middleware/admin/authorizeMiddleware.js';
 import { authenticateStationMaster } from '../middleware/partnerStation/authenticationMiddleware.js';
 
-import { login, logout, stationDetails, getDashboardData } from '../controller/partnerStation/AuthController.js';
+import { login, logout, stationDetails, getDashboardData, clientStationList } from '../controller/partnerStation/AuthController.js';
 import { chargerList, chargerDetails } from '../controller/partnerStation/ChargerController.js';
 import { sessionList, sessionDetails } from '../controller/partnerStation/SessionController.js';
 import { alertList, alertDetails } from '../controller/partnerStation/AlertController.js';
@@ -23,6 +23,7 @@ const partnerStationRoutes = [
     { method: 'post', path: '/logout', handler: logout },
     { method: 'post', path: '/dashboard', handler: getDashboardData },
     { method: 'post', path: '/station-details', handler: stationDetails },
+    { method: 'post', path: '/station-list', handler: clientStationList },
     { method: 'post', path: '/charger-list', handler: chargerList },
     { method: 'post', path: '/charger-details', handler: chargerDetails },
     { method: 'post', path: '/session-list', handler: sessionList },

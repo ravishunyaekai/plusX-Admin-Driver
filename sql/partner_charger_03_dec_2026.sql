@@ -8,8 +8,10 @@
 -- Usage:
 --   mysql -u USER -p DATABASE_NAME < sql/partner_charger_03_dec_2026.sql
 --
--- Tables (9):
+-- Tables (11):
 --   partner_charging_stations
+--   partner_charging_clients
+--   partner_client_station_map
 --   partner_chargers
 --   partner_charger_customers
 --   partner_customer_charger_map
@@ -27,16 +29,22 @@ CREATE TABLE IF NOT EXISTS partner_charging_stations (
     id                 INT UNSIGNED NOT NULL AUTO_INCREMENT,
     station_id         VARCHAR(50)  NOT NULL COMMENT 'Business id e.g. PLX-STA-001',
     station_name       VARCHAR(150) NOT NULL,
-    station_type       VARCHAR(40)  NOT NULL COMMENT 'Public Station | Private Station',
+    station_type       VARCHAR(40)  NOT NULL COMMENT 'Public Station | Private Stations',
     emirates           VARCHAR(100) NOT NULL,
     address            TEXT         NOT NULL,
     latitude           DECIMAL(10, 6) NOT NULL,
     longitude          DECIMAL(10, 6) NOT NULL,
-    manager_name       VARCHAR(150) NOT NULL,
-    manager_email      VARCHAR(150) NOT NULL COMMENT 'Station master portal login',
+    invested_by        VARCHAR(40)  NULL DEFAULT NULL COMMENT 'Client | PlusX Electric',
+    invested_by_name   VARCHAR(150) NULL DEFAULT NULL,
+    remarks            TEXT         NULL,
+    agreement_document VARCHAR(255) NULL DEFAULT NULL COMMENT 'Agreement PDF filename',
+    plusx_revenue_share DECIMAL(10, 2) NULL DEFAULT NULL,
+    customer_revenue_share DECIMAL(10, 2) NULL DEFAULT NULL,
+    manager_name       VARCHAR(150) NULL DEFAULT NULL COMMENT 'Legacy station-master login; CSMS login is partner_charging_clients',
+    manager_email      VARCHAR(150) NULL DEFAULT NULL,
     country_code       VARCHAR(10)  NOT NULL DEFAULT '+971',
-    manager_contact_no VARCHAR(30)  NULL DEFAULT NULL COMMENT 'Optional; local number without country code',
-    manager_password   VARCHAR(255) NOT NULL COMMENT 'bcrypt hash',
+    manager_contact_no VARCHAR(30)  NULL DEFAULT NULL,
+    manager_password   VARCHAR(255) NULL DEFAULT NULL,
     operating_hours    TEXT         NOT NULL COMMENT 'JSON: always_open + schedule { monday: { open, close, closed }, ... }',
     station_status     VARCHAR(40)  NOT NULL DEFAULT 'Active' COMMENT 'Active | Inactive | Under Maintenance',
     status             TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1=active row, 0=soft deleted',
@@ -51,6 +59,36 @@ CREATE TABLE IF NOT EXISTS partner_charging_stations (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- -----------------------------------------------------------------------------
+-- CSMS clients (email + password). One client can be assigned many stations.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS partner_charging_clients (
+    id             INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    client_id      VARCHAR(50)  NOT NULL COMMENT 'Business id e.g. CL-01',
+    client_name    VARCHAR(150) NOT NULL,
+    client_email   VARCHAR(150) NOT NULL COMMENT 'CSMS portal login',
+    country_code   VARCHAR(10)  NOT NULL DEFAULT '+971',
+    mobile_number  VARCHAR(20)  NOT NULL COMMENT 'Local number without country code',
+    password       VARCHAR(255) NOT NULL COMMENT 'bcrypt hash',
+    status         TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1=active row, 0=soft deleted',
+    created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_partner_client_id (client_id),
+    UNIQUE KEY uq_partner_client_email (client_email),
+    UNIQUE KEY uq_partner_client_mobile (mobile_number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS partner_client_station_map (
+    id          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    client_id   VARCHAR(50)  NOT NULL,
+    station_id  VARCHAR(50)  NOT NULL,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_partner_client_station (client_id, station_id),
+    KEY idx_pcsm_station (station_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- -----------------------------------------------------------------------------
 -- Chargers
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS partner_chargers (
@@ -60,7 +98,9 @@ CREATE TABLE IF NOT EXISTS partner_chargers (
     rated_power_kw       DECIMAL(8, 2) NOT NULL,
     charging_type        VARCHAR(10)  NOT NULL DEFAULT 'Free' COMMENT 'Free | Paid',
     unit_price           DECIMAL(10, 4) NULL DEFAULT NULL COMMENT 'Required when charging_type = Paid',
-    charging_mode        VARCHAR(20)  NOT NULL DEFAULT 'Automatic' COMMENT 'Automatic | Manual',
+    overstay_charge_per_min DECIMAL(10, 4) NULL DEFAULT NULL COMMENT 'Required when charging_type = Paid',
+    overstay_starts_in   DECIMAL(10, 2) NULL DEFAULT NULL COMMENT 'Required when charging_type = Paid',
+    charging_mode        VARCHAR(20)  NOT NULL DEFAULT 'Open' COMMENT 'Open | Userbase',
     manufacturer         VARCHAR(150) NOT NULL,
     model                VARCHAR(150) NOT NULL,
     serial_number        VARCHAR(100) NOT NULL,
@@ -70,11 +110,19 @@ CREATE TABLE IF NOT EXISTS partner_chargers (
     input_supply         VARCHAR(80)  NOT NULL,
     max_output_voltage_v DECIMAL(8, 2) NOT NULL,
     installation_date    DATE         NOT NULL,
+    installed_by         VARCHAR(150) NULL DEFAULT NULL,
+    iot_type             VARCHAR(40)  NULL DEFAULT NULL COMMENT 'Occupancy Sensor | Metering Sensor',
+    iot_device_id        VARCHAR(100) NULL DEFAULT NULL,
+    iot_installation_date DATE        NULL DEFAULT NULL,
+    connection_type      VARCHAR(20)  NULL DEFAULT NULL COMMENT 'WiFi | Sim | Ethernet',
+    wifi_id              VARCHAR(100) NULL DEFAULT NULL,
+    wifi_provider        VARCHAR(100) NULL DEFAULT NULL,
+    mac_address          VARCHAR(50)  NULL DEFAULT NULL,
     charger_status       VARCHAR(40)  NOT NULL DEFAULT 'Available'
-        COMMENT 'Available | Faulty | Connection Pending',
+        COMMENT 'Active | Pending Connection | Available | Charging | Faulty | Inactive',
     online               VARCHAR(50)  NULL DEFAULT NULL COMMENT '[IoT] Device heartbeat / connectivity token',
-    sim_iccid            VARCHAR(30)  NULL DEFAULT NULL,
-    imei                 VARCHAR(20)  NULL DEFAULT NULL,
+    sim_iccid            VARCHAR(30)  NULL DEFAULT NULL COMMENT 'Used when connection_type = Sim',
+    imei                 VARCHAR(20)  NULL DEFAULT NULL COMMENT 'Used when connection_type = Sim',
     status               TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1=active row, 0=soft deleted',
     created_at           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

@@ -1,5 +1,0 @@
--- partner_charger_alerts is NOT used.
--- Partner module alerts are rows in partner_charger_session_history where error_code IS NOT NULL.
---
--- If this table exists from an old install, you may drop it:
---   DROP TABLE IF EXISTS partner_charger_alerts;

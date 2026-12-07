@@ -64,8 +64,7 @@ import {
     partnerCustomerEdit,
 } from '../controller/admin/PartnerChargerCustomerController.js';
  
-import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList
-} from "../controller/admin/PortableChargingOfflineLeads.js";
+import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList } from "../controller/admin/PortableChargingOfflineLeads.js";
 
 const router = Router();
 
@@ -112,10 +111,10 @@ const adminRoutes = [
     { method: 'post',   path: '/failed-charger-booking-list',     handler: failedChargerBookingList },
     { method: 'post',   path: '/failed-charger-booking-details',  handler: failedchargerBookingDetails },
     { method: 'post',   path: '/add-charging-package',            handler: AddChargingPackage },
-    { method: 'post',   path: '/update-charging-package',           handler: UpdateChargingPackage },
-    { method: 'post',   path: '/charging-package-list',            handler: ChargingPackageList },
-    { method: 'post',   path: '/charging-package-details',         handler: ChargingPackageDetails },
-    { method: 'post',   path: '/delete-charging-package',            handler: deletePackage },
+    { method: 'post',   path: '/update-charging-package',         handler: UpdateChargingPackage },
+    { method: 'post',   path: '/charging-package-list',           handler: ChargingPackageList },
+    { method: 'post',   path: '/charging-package-details',        handler: ChargingPackageDetails },
+    { method: 'post',   path: '/delete-charging-package',         handler: deletePackage },
     // Home Charging POD Offline Leads
     { method: 'post',  path: '/portable-charging-offline-booking-list',    handler: offlinePODBookingList },
     { method: 'post',  path: '/portable-charging-add-offline-booking',     handler: addOfflinePODBooking },

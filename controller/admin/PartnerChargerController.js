@@ -782,16 +782,57 @@ export async function activeStationsForDropdown() {
 // Dashboard
 // ---------------------------------------------------------------------------
 
+const dashboardCount = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+};
+
+const dashboardMoney = (value) => Math.round(dashboardCount(value) * 100) / 100;
+
+/** Dubai-day bounds, same adjustment as partner list date filters. */
+const dashboardPeriodRange = (startDay, endDay) => resolvePartnerListCreatedAtRange(
+    startDay.format('YYYY-MM-DD'),
+    endDay.format('YYYY-MM-DD'),
+);
+
 export const partnerChargersDashboard = asyncHandler(async (req, resp) => {
+    const now = moment();
+    const dayRange = dashboardPeriodRange(now.clone().startOf('day'), now.clone().startOf('day'));
+    const monthRange = dashboardPeriodRange(now.clone().startOf('month'), now.clone().endOf('month'));
+
     const [countRows] = await db.execute(`
         SELECT
             COUNT(*) AS total_chargers,
             SUM(charger_status = 'Available') AS available_chargers,
             SUM(charger_status = 'Connection Pending') AS connection_pending,
-            SUM(charger_status = 'Faulty') AS faulty_chargers
+            SUM(charger_status = 'Faulty') AS faulty_chargers,
+            SUM(charger_status = 'Charging') AS currently_charging
         FROM partner_chargers
         WHERE status = 1
     `);
+
+    const sessionCountSql = `
+        SELECT COUNT(*) AS total
+        FROM (
+            SELECT sh.charger_id, sh.session_id, MIN(sh.created_at) AS start_time
+            FROM partner_charger_session_history AS sh
+            GROUP BY sh.charger_id, sh.session_id
+        ) AS g
+        WHERE g.start_time >= ? AND g.start_time <= ?
+    `;
+    const revenueSql = `
+        SELECT COALESCE(SUM(subtotal), 0) AS revenue
+        FROM partner_charger_charging_session
+        WHERE status = 'C'
+          AND created_at >= ? AND created_at <= ?
+    `;
+
+    const [[[daySessions]], [[monthSessions]], [[dayRevenue]], [[monthRevenue]]] = await Promise.all([
+        db.execute(sessionCountSql, [dayRange.start, dayRange.end]),
+        db.execute(sessionCountSql, [monthRange.start, monthRange.end]),
+        db.execute(revenueSql, [dayRange.start, dayRange.end]),
+        db.execute(revenueSql, [monthRange.start, monthRange.end]),
+    ]);
 
     const [stationRows] = await db.execute(`
         SELECT ps.station_id, ps.station_name, ps.emirates, ps.station_status,
@@ -805,10 +846,15 @@ export const partnerChargersDashboard = asyncHandler(async (req, resp) => {
 
     const rawCounts = countRows[0] || {};
     const counts = {
-        total_chargers: Number(rawCounts.total_chargers) || 0,
-        available_chargers: Number(rawCounts.available_chargers) || 0,
-        connection_pending: Number(rawCounts.connection_pending) || 0,
-        faulty_chargers: Number(rawCounts.faulty_chargers) || 0,
+        total_chargers: dashboardCount(rawCounts.total_chargers),
+        available_chargers: dashboardCount(rawCounts.available_chargers),
+        connection_pending: dashboardCount(rawCounts.connection_pending),
+        faulty_chargers: dashboardCount(rawCounts.faulty_chargers),
+        currently_charging: dashboardCount(rawCounts.currently_charging),
+        total_session_per_day: dashboardCount(daySessions?.total),
+        total_session_per_month: dashboardCount(monthSessions?.total),
+        total_revenue_per_day: dashboardMoney(dayRevenue?.revenue),
+        total_revenue_per_month: dashboardMoney(monthRevenue?.revenue),
     };
 
     const stations = stationRows
@@ -837,8 +883,12 @@ export const partnerChargersDashboard = asyncHandler(async (req, resp) => {
             count_cards: [
                 { key: 'total_chargers', label: 'Total Chargers', count: counts.total_chargers },
                 { key: 'available_chargers', label: 'Available Chargers', count: counts.available_chargers },
-                { key: 'connection_pending', label: 'Connection Pending', count: counts.connection_pending },
+                { key: 'currently_charging', label: 'Currently Charging', count: counts.currently_charging },
                 { key: 'faulty_chargers', label: 'Faulty Chargers', count: counts.faulty_chargers },
+                { key: 'total_session_per_day', label: 'Total session per day', count: counts.total_session_per_day },
+                { key: 'total_session_per_month', label: 'Total session per month', count: counts.total_session_per_month },
+                { key: 'total_revenue_per_day', label: 'Total Revenue per day', count: counts.total_revenue_per_day },
+                { key: 'total_revenue_per_month', label: 'Total Revenue per month', count: counts.total_revenue_per_month },
             ],
             stations,
         },
@@ -857,10 +907,12 @@ export const partnerStationList = async (req, resp) => {
             admin_status = '',
             station_status = '',
             status = '',
+            invested_by = '',
             start_date = '',
             end_date = '',
         } = mergeParam(req);
         const stationStatusFilter = String(station_status || admin_status || status || '').trim();
+        const investedByFilter = String(invested_by ?? '').trim();
 
         const whereField = ['ps.status'];
         const whereValue = [1];
@@ -870,12 +922,17 @@ export const partnerStationList = async (req, resp) => {
             whereValue.push(stationStatusFilter);
             whereOperator.push('=');
         }
+        if (investedByFilter) {
+            whereField.push('ps.invested_by');
+            whereValue.push(investedByFilter);
+            whereOperator.push('=');
+        }
         appendCreatedAtRangeWhere(whereField, whereValue, whereOperator, start_date, end_date, 'ps.created_at');
 
         const params = {
             tableName: ' partner_charging_stations AS ps',
             columns: `ps.station_id, ps.station_name, ps.station_type, ps.emirates, ps.country_code,
-                ps.station_status,
+                ps.station_status, ps.invested_by, ps.invested_by_name,
                 (SELECT COUNT(*) FROM partner_chargers AS pc
                     WHERE pc.station_id = ps.station_id AND pc.status = 1) AS charger_count`,
             sortColumn: 'ps.id',

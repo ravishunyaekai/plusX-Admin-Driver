@@ -516,10 +516,14 @@ export const partnerCustomerList = async (req, resp) => {
         }
         appendCreatedAtRangeWhere(whereField, whereValue, whereOperator, start_date, end_date, 'c.created_at');
 
+        const chargerJoin = chargerIdFilter
+            ? ` INNER JOIN ${CHARGER_MAP_TABLE} AS pcm ON pcm.customer_id = c.customer_id`
+            : '';
+
         const result = await getPaginatedData({
             tableName: ` ${CUSTOMER_TABLE} AS c`,
             joinTable: ' partner_charging_stations AS ps',
-            joinCondition: `c.station_id = ps.station_id AND ps.status = 1 INNER JOIN ${CHARGER_MAP_TABLE} AS pcm ON pcm.customer_id = c.customer_id`,
+            joinCondition: `c.station_id = ps.station_id AND ps.status = 1${chargerJoin}`,
             columns: CUSTOMER_LIST_COLUMNS,
             sortColumn: 'c.id',
             sortOrder: 'DESC',

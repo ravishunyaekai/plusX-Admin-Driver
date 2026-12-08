@@ -987,9 +987,10 @@ export const partnerStationDetail = asyncHandler(async (req, resp) => {
 
     const station = await queryDB(
         `SELECT ${STATION_DETAIL_COLUMNS},
-            (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1) AS charger_count
+            (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1) AS charger_count,
+            (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1 AND charger_status = 'Available') AS available_chargers
          FROM partner_charging_stations WHERE station_id = ? AND status = 1`,
-        [station_id, station_id]
+        [station_id, station_id, station_id]
     );
     if (!station) return resp.json({ status: 0, code: 404, message: ['Station not found.'] });
 

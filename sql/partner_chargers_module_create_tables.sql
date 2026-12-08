@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS partner_charger_data_history (
     power                DECIMAL(10, 3) NULL DEFAULT NULL COMMENT '[IoT] kW',
     voltage              DECIMAL(8, 2)  NULL DEFAULT NULL COMMENT '[IoT] V',
     current              DECIMAL(8, 2)  NULL DEFAULT NULL COMMENT '[IoT] A',
+    temperature          DECIMAL(6, 2)  NULL DEFAULT NULL COMMENT '[IoT] °C',
     created_at           DATETIME     NOT NULL COMMENT '[IoT] Sample time',
     PRIMARY KEY (id),
     KEY idx_pcdh_charger_time (charger_id, created_at),

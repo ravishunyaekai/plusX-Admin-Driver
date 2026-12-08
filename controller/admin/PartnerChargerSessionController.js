@@ -363,7 +363,7 @@ export const partnerChargerSessionDetail = asyncHandler(async (req, resp) => {
 
         const [samples] = await db.execute(
             `
-            SELECT energy, power, voltage, current, connector_id,
+            SELECT energy, power, voltage, current, temperature, connector_id,
                 ${formatDateTimeInQuery(['created_at'])}
             FROM partner_charger_data_history
             WHERE charger_id = ?

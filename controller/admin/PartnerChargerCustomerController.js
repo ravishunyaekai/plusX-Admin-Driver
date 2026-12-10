@@ -295,8 +295,8 @@ const parseCustomerBody = (body) => ({
         ?? body.alloted_time ?? body.allocatedTimeMinutes,
     kwh_allocation_per_month: body.kwh_allocation_per_month ?? body.kwh_allocation_month
         ?? body.kwh_allocated ?? body.kwhAllocationPerMonth,
-    extra_charge_per_min_aed: body.extra_charge_per_min_aed ?? body.extra_charge_per_min
-        ?? body.extra_charge ?? body.extraChargePerMinAed,
+    // extra_charge_per_min_aed: body.extra_charge_per_min_aed ?? body.extra_charge_per_min
+    //     ?? body.extra_charge ?? body.extraChargePerMinAed,
 });
 
 const validateCustomerForm = (fields, { isEdit = false } = {}) => {
@@ -313,7 +313,7 @@ const validateCustomerForm = (fields, { isEdit = false } = {}) => {
         ['monthly_session_allocation', 'Monthly Session Allocation'],
         ['allocated_time_minutes', 'Allocated Time In Minute'],
         ['kwh_allocation_per_month', 'kWh Allocation/Month'],
-        ['extra_charge_per_min_aed', 'Extra Charge/Min Over Allocated Time'],
+        // ['extra_charge_per_min_aed', 'Extra Charge/Min Over Allocated Time'],
     ];
     const parsed = {};
     for (const [key, label] of numericFields) {
@@ -629,7 +629,7 @@ export const partnerCustomerAdd = asyncHandler(async (req, resp) => {
             [
                 'customer_id', 'rider_id', 'customer_name', 'country_code', 'mobile_number', 'email', 'emirates',
                 'address', 'station_id', 'monthly_session_allocation', 'allocated_time_minutes',
-                'kwh_allocation_per_month', 'extra_charge_per_min_aed', 'status',
+                'kwh_allocation_per_month', /* 'extra_charge_per_min_aed', */ 'status',
             ],
             [
                 customer_id,
@@ -644,7 +644,7 @@ export const partnerCustomerAdd = asyncHandler(async (req, resp) => {
                 formCheck.monthly_session_allocation,
                 formCheck.allocated_time_minutes,
                 formCheck.kwh_allocation_per_month,
-                formCheck.extra_charge_per_min_aed,
+                // formCheck.extra_charge_per_min_aed,
                 1,
             ]
         );
@@ -730,7 +730,7 @@ export const partnerCustomerEdit = asyncHandler(async (req, resp) => {
             monthly_session_allocation: formCheck.monthly_session_allocation,
             allocated_time_minutes: formCheck.allocated_time_minutes,
             kwh_allocation_per_month: formCheck.kwh_allocation_per_month,
-            extra_charge_per_min_aed: formCheck.extra_charge_per_min_aed,
+            // extra_charge_per_min_aed: formCheck.extra_charge_per_min_aed,
         };
         if (appAccount.rider_id) updates.rider_id = appAccount.rider_id;
 

@@ -133,11 +133,12 @@ export const stationDetails = asyncHandler(async (req, resp) => {
             plusx_revenue_share, customer_revenue_share,
             operating_hours, station_status,
             (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1) AS charger_count,
+            (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1 AND charger_status = 'Available') AS available_chargers,
             ${formatDateTimeInQuery(['created_at', 'updated_at'])}
         FROM partner_charging_stations
         WHERE station_id = ? AND status = 1
         LIMIT 1
-    `, [station_id, station_id]);
+    `, [station_id, station_id, station_id]);
 
     if (rows.length === 0) {
         return resp.json({ status: 0, code: 404, message: 'Station not found.' });
@@ -153,9 +154,10 @@ export const stationDetails = asyncHandler(async (req, resp) => {
 
 /** Station master dashboard — charger counts + map pin for the logged-in station. */
 export const clientStationList = asyncHandler(async (req, resp) => {
-    const scope = scopedStationIds(req, mergeParam(req).station_id);
-    if (scope.mode === 'denied') return denyStationScope(resp);
-    const ids = scope.ids || [];
+    const clientIds = (req.stationClient?.station_ids || []).map((id) => String(id));
+    const ids = clientIds.length
+        ? clientIds
+        : (scopedStationIds(req, mergeParam(req).station_id).ids || []);
     if (!ids.length) {
         return resp.json({
             status: 1,
@@ -170,7 +172,7 @@ export const clientStationList = asyncHandler(async (req, resp) => {
     const [rows] = await db.execute(`
         SELECT
             ps.station_id, ps.station_name, ps.station_type, ps.emirates AS city,
-            ps.station_status, ps.station_status AS status,
+            ps.invested_by, ps.station_status, ps.station_status AS status,
             (SELECT COUNT(*) FROM partner_chargers AS pc
                 WHERE pc.station_id = ps.station_id AND pc.status = 1) AS charger_count,
             (SELECT COUNT(*) FROM partner_chargers AS pc

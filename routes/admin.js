@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { authenticateAdmin } from "../middleware/admin/authenticationMiddleware.js";
-// import { requireAdminModule } from "../middleware/admin/moduleAccessMiddleware.js";
 import { adminAuthorization } from "../middleware/admin/authorizeMiddleware.js";
 
 import { login, logout, forgotPassword, updatePassword } from "../controller/admin/AuthController.js";
@@ -41,8 +40,6 @@ import { podDeviceList, podDeviceDetails, addPodDevice, editPodDevice, deletePod
 import { chargeShareList, chargeShareDetail, outputAndConnector, editAcceptChargShare, rejectChargShare } from "../controller/admin/ChargeShareController.js";
 
 import { communityList, communityDetail, addCommunity, editCommunity, allCommunityList, addResidentMulti, editResidentMulti, residentListMulti, residentListMultiOld, residentDetailMulti, residentSearchMulti, residentRiderLookup, communityAreaList, getInvoiceData, createScanChargeInvoice, scanChargeInvoiceList, scanChargeInvoiceDetail, sessionList, sessionDetail } from "../controller/admin/CommunityController.js";
-// import { addResidentMulti, editResidentMulti, residentListMulti, residentListMultiOld, residentDetailMulti, residentSearchMulti } from "../controller/admin/CommunityControllerNew.js";
-// import { uploadFile, uploadFileMiddleware } from "../controller/admin/UploadController.js";
 
 import { addVendor, vendorList, vendorDetail, editVendor, allVendorList, addCustomer, customerList, customerDetail, editCustomer } from "../controller/admin/VendorController.js";
 
@@ -81,20 +78,20 @@ adminAuthRoutes.forEach(({ method, path, handler }) => {
 // Auth: Authorization header only (API_AUTH_KEY) — no admin session required
 // router.post('/upload-file', adminAuthorization, uploadFileMiddleware, uploadFile);
 const adminRoutes = [
-    { method: 'post',  path: '/logout',             handler: logout },
-    { method: 'post', path: '/forgot-password',     handler: forgotPassword },
-    { method: 'put',  path: '/change-password',     handler: updatePassword },
-    { method: 'post', path: '/dashboard',           handler: getDashboardData },
-    { method: 'post', path: '/notification-list',   handler: notificationList },
-    { method: 'post', path: '/rider-list',          handler: riderList },
-    { method: 'post', path: '/rider-details',       handler: riderDetails },
-    { method: 'post', path: '/delete-rider',        handler: deleteRider },
-    { method: 'post', path: '/location-list',           handler: locationList },
-    { method: 'post', path: '/vehicle-brand-list',      handler: vehicleBrandList },
-    { method: 'post', path: '/vehicle-bike-brand-list', handler: bikeVehicleBrandList },
-    { method: 'post',  path: '/location-area-list', handler: areaList },
-    { method: 'post', path: '/deleted-rider-list',  handler: deletedRiderList },
-    { method: 'post',  path: '/all-area-list',      handler: bookingAreaList },
+    { method: 'post',  path: '/logout',              handler: logout },
+    { method: 'post',  path: '/forgot-password',     handler: forgotPassword },
+    { method: 'put',   path: '/change-password',     handler: updatePassword },
+    { method: 'post',  path: '/dashboard',           handler: getDashboardData },
+    { method: 'post',  path: '/notification-list',   handler: notificationList },
+    { method: 'post',  path: '/rider-list',          handler: riderList },
+    { method: 'post',  path: '/rider-details',       handler: riderDetails },
+    { method: 'post',  path: '/delete-rider',        handler: deleteRider },
+    { method: 'post',  path: '/location-list',           handler: locationList },
+    { method: 'post',  path: '/vehicle-brand-list',      handler: vehicleBrandList },
+    { method: 'post',  path: '/vehicle-bike-brand-list', handler: bikeVehicleBrandList },
+    { method: 'post',  path: '/location-area-list',      handler: areaList },
+    { method: 'post',  path: '/deleted-rider-list',      handler: deletedRiderList },
+    { method: 'post',  path: '/all-area-list',           handler: bookingAreaList },
 
     /* Portable Charger */ 
     { method: 'post',   path: '/charger-booking-list',            handler: chargerBookingList },
@@ -122,7 +119,6 @@ const adminRoutes = [
     { method: 'post',  path: '/portable-charging-offline-booking-details', handler: offlinePODBookingData },
     { method: 'post',  path: '/portable-charging-offline-rider-lookup',    handler: offlinePODRiderLookup },
     { method: 'post',  path: '/offline-masters-list',                      handler: offlineMasterList },
-    // 
 
     /* Pick & Drop */
     { method: 'post',   path: '/pick-and-drop-booking-list',     handler: bookingList },

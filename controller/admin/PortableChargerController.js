@@ -15,6 +15,11 @@ const OFFLINE_BOOKING_TABLE = 'portable_charger_offline_booking';
 // const OFFLINE_HISTORY_TABLE = 'portable_charger_offline_order_history';
 const OFFLINE_INVOICE_TABLE = 'portable_charger_offline_invoice';
 
+import { taskQueue  } from "../../taskQueue.js";
+export function addTaskQ(fn) {
+    return taskQueue.add(fn);
+}
+
 export const chargerBookingList = async (req, resp) => {
     try {
         const { page_no, booking_id, name, contact, status, start_date, end_date, search_text = '', scheduleFilters, areaSelected, rowSelected } = req.body;
@@ -22,42 +27,38 @@ export const chargerBookingList = async (req, resp) => {
         const { isValid, errors } = validateFields(req.body, { page_no : ["required"] });
         if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
-        // request_id, rider_id, name, price, order_status, booking_source, ${formatDateTimeInQuery(['created_at'])}, rsa_name, van_id
         const combinedBookings = `(
             SELECT
-                booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, 
-                (select rsa_name from rsa where rsa.rsa_id = portable_charger_booking.rsa_id) as rsa_name, 
-                ${formatDateInQuery(['slot_date'])},
-                concat(slot_date, " ", slot_time) as slot_time, 
-                ${formatDateTimeInQuery(['created_at'])}, area,
-                JSON_UNQUOTE(JSON_EXTRACT(package_data, '$.package_id')) as package_id
+                pcb.booking_id, pcb.rider_id, pcb.user_name, pcb.status, pcb.address_alert, pcb.rescheduled_booking, r.rsa_name,
+                DATE_FORMAT( CONVERT_TZ(pcb.slot_date, 'UTC', 'Asia/Dubai'), '%Y-%m-%d' ) AS slot_date,
+                CONCAT(pcb.slot_date, ' ', pcb.slot_time) AS slot_time,
+                DATE_FORMAT( CONVERT_TZ(pcb.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, pcb.area,
+                JSON_UNQUOTE( JSON_EXTRACT(pcb.package_data, '$.package_id') ) AS package_id
 
-            FROM portable_charger_booking
-            WHERE status != 'PNR' AND COALESCE(device_name, '') != '${OFFLINE_DEVICE_NAME}'
+            FROM portable_charger_booking pcb
+            LEFT JOIN rsa r ON r.rsa_id = pcb.rsa_id
+            WHERE pcb.status != 'PNR' AND (pcb.device_name IS NULL OR pcb.device_name != '${OFFLINE_DEVICE_NAME}')
+
             UNION ALL
-            SELECT
-                b.request_id as booking_id,
-                b.rider_id,
-                b.customer_name AS user_name,
-                b.order_status as status,
 
-                NULL AS address_alert, 
+            SELECT
+                b.request_id AS booking_id, b.rider_id, b.customer_name AS user_name,
+                b.order_status AS status,
+                NULL AS address_alert,
                 NULL AS rescheduled_booking,
-                (SELECT r.rsa_name FROM rsa AS r WHERE r.rsa_id = b.rsa_id LIMIT 1) AS rsa_name,
-                DATE_FORMAT(CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d') AS slot_date,
-                DATE_FORMAT(CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s') AS slot_time,
-                ${formatDateTimeInQuery(['b.created_at'])},
-                b.emirates as area,
-                JSON_UNQUOTE(JSON_EXTRACT(b.package_data, '$.package_id')) as package_id
-                
-            FROM ${OFFLINE_BOOKING_TABLE} AS b
+                r.rsa_name,
+                DATE_FORMAT( CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d' ) AS slot_date,
+                DATE_FORMAT( CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS slot_time,
+                DATE_FORMAT( CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, b.emirates AS area,
+                JSON_UNQUOTE( JSON_EXTRACT(b.package_data, '$.package_id') ) AS package_id
+            FROM ${OFFLINE_BOOKING_TABLE} b
+            LEFT JOIN rsa r ON r.rsa_id = b.rsa_id
             WHERE b.order_status = 'PU'
-        ) AS bookings`;
+        ) AS bookings`
 
         const params = {
             tableName : combinedBookings,
-            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, rsa_name, 
-                slot_time, slot_date, created_at, area, package_id`,
+            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, rsa_name, slot_time, slot_date, created_at, area, package_id`,
             sortColumn : 'slot_date DESC, slot_time ASC',
             sortOrder  : '',
             page_no,
@@ -69,25 +70,6 @@ export const chargerBookingList = async (req, resp) => {
             whereOperator    : ["!="]
         };
 
-        if (start_date && end_date) {
-
-            //optimized code
-            const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours").format("YYYY-MM-DD HH:mm:ss");
-            const end = moment(end_date, "YYYY-MM-DD").format("YYYY-MM-DD") + " 19:59:59";
-
-            params.whereField.push('created_at', 'created_at');
-            params.whereValue.push(start, end);
-            params.whereOperator.push('>=', '<=');
-        }
-        if (scheduleFilters.start_date && scheduleFilters.end_date) {
-            
-            const schStart = moment(scheduleFilters.start_date).format("YYYY-MM-DD");
-            const schEnd = moment(scheduleFilters.end_date, "YYYY-MM-DD").format("YYYY-MM-DD");
-            
-            params.whereField.push('slot_date', 'slot_date');
-            params.whereValue.push(schStart, schEnd);
-            params.whereOperator.push('>=', '<=');
-        }
         if(status) {
             params.whereField.push('status');
             params.whereValue.push(status);
@@ -118,24 +100,44 @@ export const chargerBookingDetails = async (req, resp) => {
     try {
         const { booking_id } = req.body;
 
-        if (!booking_id) {
-            return resp.json({ status : 0, code : 400, message : ['Booking ID is required.'] });
-        }
+        if (!booking_id) return resp.json({ status : 0, code : 400, message : ['Booking ID is required.'] });
+        
+        // 1. Fetch booking details with JOINs instead of multiple subqueries
         const bookingResult = await queryDB(`
-            SELECT 
-                booking_id, rider_id, ${formatDateTimeInQuery(['created_at'])}, user_name, country_code, contact_no, status, address, latitude, area,
-                longitude, service_name, service_price, service_type, service_feature, ${formatDateInQuery(['slot_date'])}, slot_time, parking_number, parking_floor, 
-                (select concat(rsa_name, ",", country_code, "-", mobile) from rsa where rsa.rsa_id = portable_charger_booking.rsa_id) as rsa_data, vehicle_id, vehicle_data,
-                (select pod_name from pod_devices as pd where pd.pod_id = portable_charger_booking.pod_id) as pod_name,
-                (select count(*) from portable_charger_booking as pcb where pcb.rider_id = portable_charger_booking.rider_id and pcb.booking_id != portable_charger_booking.booking_id) as cust_booking_count, current_percent,
-                package_data
-            FROM 
-                portable_charger_booking 
-            WHERE booking_id = ?`,  [booking_id]
-        ); 
-        if (!bookingResult) {
-            return resp.json({ status : 0, code : 404, message : ['Booking not found.'] });
-        }
+            SELECT
+                pcb.booking_id, pcb.rider_id, ${formatDateTimeInQuery(['pcb.created_at'])},
+                pcb.user_name, pcb.country_code, pcb.contact_no, pcb.status, pcb.address, pcb.latitude,
+                pcb.area, pcb.longitude, pcb.service_name, pcb.service_price, pcb.service_type,
+                pcb.service_feature, ${formatDateInQuery(['pcb.slot_date'])},
+                pcb.slot_time, pcb.parking_number, pcb.parking_floor,
+                CONCAT(r.rsa_name, ',', r.country_code, '-', r.mobile) AS rsa_data,
+                pcb.vehicle_id,
+                CASE
+                    WHEN (pcb.vehicle_data IS NULL OR pcb.vehicle_data = '') AND rv.vehicle_id IS NOT NULL
+                    THEN CONCAT_WS(', ',
+                        rv.vehicle_make, rv.vehicle_model, rv.vehicle_specification,
+                        CONCAT_WS('-', rv.emirates, rv.vehicle_code, rv.vehicle_number)
+                    )
+                    ELSE pcb.vehicle_data
+                END AS vehicle_data,
+                pd.pod_name,
+                (
+                    SELECT COUNT(*)
+                    FROM portable_charger_booking AS pcb2
+                    WHERE pcb2.rider_id = pcb.rider_id AND pcb2.booking_id != pcb.booking_id
+                ) AS cust_booking_count,
+                pcb.current_percent,
+                pcb.package_data
+            FROM portable_charger_booking AS pcb
+            LEFT JOIN rsa AS r ON r.rsa_id = pcb.rsa_id
+            LEFT JOIN pod_devices AS pd ON pd.pod_id = pcb.pod_id
+            LEFT JOIN riders_vehicles AS rv ON rv.rider_id = pcb.rider_id AND rv.vehicle_id = pcb.vehicle_id
+            WHERE pcb.booking_id = ?
+            LIMIT 1 `, [booking_id]
+        );
+        if (!bookingResult) return resp.json({ status : 0, code : 404, message : ['Booking not found.'] });
+        
+        // 2. Parse package data
         let package_data = bookingResult.package_data ?? null;
         if (typeof package_data === 'string' && package_data !== '') {
             try {
@@ -145,51 +147,55 @@ export const chargerBookingDetails = async (req, resp) => {
             }
         }
         delete bookingResult.package_data;
-        
-        if(bookingResult.vehicle_data == '' || bookingResult.vehicle_data == null) {
-            const vehicledata = await queryDB(`
-                SELECT                 
-                    vehicle_make, vehicle_model, vehicle_specification, emirates, vehicle_code, vehicle_number
-                FROM 
-                    riders_vehicles
-                WHERE 
-                    rider_id = ? and vehicle_id = ? 
-                LIMIT 1 `,
-            [ bookingResult.rider_id, bookingResult.vehicle_id ]);
-            if(vehicledata) {
-                bookingResult.vehicle_data = vehicledata.vehicle_make + ", " + vehicledata.vehicle_model+ ", "+ vehicledata.vehicle_specification+ ", "+ vehicledata.emirates+ "-" + vehicledata.vehicle_code + "-"+ vehicledata.vehicle_number ;
+        // 3. Fetch history and feedback simultaneously
+         
+        const [[bookingHistoryResult], feedBack] = await Promise.all([
+            db.execute(`
+                SELECT
+                    order_status, cancel_by, cancel_reason AS reason, rsa_id,
+                    ${formatDateTimeInQuery(['created_at'])}, image, remarks,
+                    (
+                        SELECT rsa.rsa_name
+                        FROM rsa
+                        WHERE rsa.rsa_id = portable_charger_history.rsa_id
+                    ) AS rsa_name
+                FROM portable_charger_history
+                WHERE booking_id = ?
+                ORDER BY id ASC `, [booking_id]
+            ),
+            queryDB(`
+                SELECT rating, description, ${formatDateTimeInQuery(['created_at'])}
+                FROM portable_charger_booking_feedback
+                WHERE booking_id = ?
+                LIMIT 1 `, [booking_id]
+            )
+        ]);
+        // 4. Process history
+        const history = bookingHistoryResult;
+        let lastCnfIndex = -1;
+        for (let i = history.length - 1; i >= 0; i--) {
+            if (history[i].order_status === 'CNF') {
+                if (lastCnfIndex === -1) {
+                    lastCnfIndex = i;
+                } else {
+                    history[lastCnfIndex].order_status = 'RSB';
+                    break;
+                }
             }
         }
-        const [bookingHistory] = await db.execute(`
-            SELECT 
-                order_status, cancel_by, cancel_reason as reason, rsa_id, ${formatDateTimeInQuery(['created_at'])}, image, remarks,   
-                (select rsa.rsa_name from rsa where rsa.rsa_id = portable_charger_history.rsa_id) as rsa_name
-            FROM 
-                portable_charger_history 
-            WHERE 
-                booking_id = ? order by id asc`, 
-            [booking_id]
-        );
-        const history        = bookingHistory ;
-        const order_status = history.filter(item => item.order_status === 'CNF');
-        if(order_status.length > 1) {
+        // const order_status = history.filter(item => item.order_status === 'CNF');
+        // if(order_status.length > 1) {
 
-            const matchingIndexes = history.map((item, index) => item.order_status === 'CNF' ? index : -1)
-                .filter(index => index !== -1);
+        //     const matchingIndexes = history.map((item, index) => item.order_status === 'CNF' ? index : -1)
+        //         .filter(index => index !== -1);
 
-            const lastValue                 = matchingIndexes[matchingIndexes.length - 1];
-            history[lastValue].order_status = 'RSB'
-        }
+        //     const lastValue                 = matchingIndexes[matchingIndexes.length - 1];
+        //     history[lastValue].order_status = 'RSB'
+        // }
+         
+        // 5. Image URL
         bookingResult.imageUrl = `${process.env.DIR_UPLOADS}portable-charger/`;
-        const feedBack = await queryDB(`
-            SELECT 
-                rating, description, ${formatDateTimeInQuery(['created_at'])} 
-            FROM 
-                portable_charger_booking_feedback 
-            WHERE 
-                booking_id = ?
-            LIMIT 1`, 
-        [booking_id]);
+        
         return resp.json({
             status  : 1,
             code    : 200,
@@ -238,20 +244,20 @@ export const invoiceList = async (req, resp) => {
         }
         const combinedInvoices = `(
             SELECT
-                invoice_id, payment_status, invoice_date, amount, currency, 
-                (select concat(user_name, ",", country_code, "-", contact_no) from portable_charger_booking as pcb where pcb.booking_id = portable_charger_invoice.request_id limit 1)
-                AS riderDetails
-            FROM portable_charger_invoice
+                pi.invoice_id, pi.payment_status, pi.invoice_date, pi.amount, pi.currency,
+                CONCAT_WS(',', pcb.user_name, CONCAT(pcb.country_code, '-', pcb.contact_no)) AS riderDetails
+            FROM portable_charger_invoice AS pi
+            LEFT JOIN portable_charger_booking AS pcb ON pcb.booking_id = pi.request_id
+
             UNION ALL
+
             SELECT
-                roi.invoice_id, 
-                roi.payment_status, 
-                roi.invoice_date, 
-                ROUND(roi.amount * 100, 0) AS amount,
-                'aed' AS currency,
-                (SELECT CONCAT(rob.customer_name, ",", rob.mobile_no) FROM ${OFFLINE_BOOKING_TABLE} AS rob WHERE rob.request_id = roi.request_id LIMIT 1) AS riderDetails
+                roi.invoice_id, roi.payment_status, roi.invoice_date,
+                ROUND(roi.amount * 100, 0) AS amount, 'aed' AS currency,
+                CONCAT(rob.customer_name, ',', rob.mobile_no) AS riderDetails
             FROM ${OFFLINE_INVOICE_TABLE} AS roi
-        ) AS invoices`;
+            LEFT JOIN ${OFFLINE_BOOKING_TABLE} AS rob ON rob.request_id = roi.request_id
+        ) AS invoices`
 
         const result = await getPaginatedData({
             tableName : combinedInvoices,
@@ -351,7 +357,6 @@ export const slotList = async (req, resp) => {
             page_no: ["required"]
         });
         if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
-        let slot_date = moment().format("YYYY-MM-DD"); 
  
         const params = {
             tableName  : 'portable_charger_slot',
@@ -410,11 +415,8 @@ export const slotDetails = async (req, resp) => {
                 id, slot_id,  start_time, end_time, booking_limit, status, 
                 (SELECT COUNT(id) FROM portable_charger_booking AS pod WHERE pod.slot_time = portable_charger_slot.start_time AND pod.slot_date = portable_charger_slot.slot_date AND status NOT IN ("PU", "C", "RO")) AS slot_booking_count,
                 ${formatDateInQuery(['slot_date'])}
-            FROM 
-                portable_charger_slot 
-            WHERE 
-                slot_date = ?`, 
-            [slot_date]
+            FROM portable_charger_slot 
+            WHERE slot_date = ?`, [slot_date]
         );
         return resp.json({
             status  : 1,
@@ -602,33 +604,30 @@ export const assignBooking = async (req, resp) => {
         await insertRecord('portable_charger_booking_assign', 
             ['order_id', 'rsa_id', 'rider_id', 'slot_date_time', 'status'], [booking_id, rsa_id, booking_data.rider_id, slotDateTime, 0]
         );
-        await db.execute(`DELETE FROM portable_charger_booking_assign WHERE order_id = ? AND rsa_id = ?`, [booking_id, booking_data.rsa_id]);
-        await updateRecord('portable_charger_booking', {rsa_id: rsa_id}, ['booking_id'], [booking_id]);
-       
-        const href    = 'portable_charger_booking/' + booking_id;
-        const heading = 'Booking Assigned!';
-        const desc    = `Booking Assigned : ${booking_id}`; //`Your POD Booking has been assigned to Driver by PlusX admin with booking id : ${booking_id}`;
-        // createNotification(heading, desc, 'Portable Charging Booking', 'Rider', 'Admin', '', booking_data.rider_id, href);
-        // /pushNotification(booking_data.fcm_token, heading, desc, 'RDRFCM', href);
+        addTaskQ(async () => {  
 
-        // const heading1 = 'Portable Charging Booking!';
-        const heading1 = 'Mobile & Portable EV Charging Service Booking!'
-        const desc1    = `Booking Assigned : ${booking_id}`;
-        createNotification(heading, desc1, 'Portable Charging Booking', 'RSA', 'Rider', booking_data.rider_id, rsa_id, href);
-        pushNotification(rsa.fcm_token, heading1, desc1, 'RSAFCM', href);
-
-        const htmlDriver = `<html>
-            <body>
-                <h4>Dear ${rsa.rsa_name},</h4>
-                <p>A Booking of the mobile & portable EV charging service booking has been assigned to you.</p> 
-                <p>Booking Details:</p>
-                <p>Booking ID: ${booking_id}</p>
-                <p>Date and Time of Service: ${moment(slotDateTime, 'YYYY-MM-DD HH:mm:ss').format('D MMM, YYYY, h:mm A')}</p>
-                <p> Best regards,<br/>PlusX Electric Team </p>
-            </body>
-        </html>`;
-        emailQueue.addEmail(rsa.email, 'PlusX Electric App: Booking Confirmation for Your Mobile & Portable EV Charging Service', htmlDriver);
+            await db.execute(`DELETE FROM portable_charger_booking_assign WHERE order_id = ? AND rsa_id = ?`, [booking_id, booking_data.rsa_id]);
+            await updateRecord('portable_charger_booking', {rsa_id: rsa_id}, ['booking_id'], [booking_id]);
         
+            const href    = 'portable_charger_booking/' + booking_id;
+            const heading = 'Booking Assigned!';
+            const heading1 = 'Mobile & Portable EV Charging Service Booking!'
+            const desc1    = `Booking Assigned : ${booking_id}`;
+            createNotification(heading, desc1, 'Portable Charging Booking', 'RSA', 'Rider', booking_data.rider_id, rsa_id, href);
+            pushNotification(rsa.fcm_token, heading1, desc1, 'RSAFCM', href);
+
+            const htmlDriver = `<html>
+                <body>
+                    <h4>Dear ${rsa.rsa_name},</h4>
+                    <p>A Booking of the mobile & portable EV charging service booking has been assigned to you.</p> 
+                    <p>Booking Details:</p>
+                    <p>Booking ID: ${booking_id}</p>
+                    <p>Date and Time of Service: ${moment(slotDateTime, 'YYYY-MM-DD HH:mm:ss').format('D MMM, YYYY, h:mm A')}</p>
+                    <p> Best regards,<br/>PlusX Electric Team </p>
+                </body>
+            </html>`;
+            emailQueue.addEmail(rsa.email, 'PlusX Electric App: Booking Confirmation for Your Mobile & Portable EV Charging Service', htmlDriver);
+        });
         return resp.json({
             status  : 1, 
             code    : 200,
@@ -673,66 +672,67 @@ export const adminCancelPCBooking = asyncHandler(async (req, resp) => {
     );
     if(insert.affectedRows == 0) return resp.json({ message: ['Oops! Something went wrong! Please Try Again'], status: 0, code: 200 });
 
-    await updateRecord('portable_charger_booking', {status : 'C'}, ['booking_id'], [booking_id]);
-    const href    = `portable_charger_booking/${booking_id}`;
-    const title   = 'Mobile & Portable EV Charging Service Booking Cancel!';
-    const message = `We regret to inform you that your mobile & portable EV charging service booking (ID: ${booking_id}) has been cancelled by the admin.`;
-    // await createNotification(title, message, 'Portable Charging', 'Rider', 'Rider',  rider_id, rider_id, href);
-    await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'Rider',  rider_id, rider_id, href);
-    await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+    addTaskQ(async () => { 
+        await updateRecord('portable_charger_booking', {status : 'C'}, ['booking_id'], [booking_id]);
+        const href    = `portable_charger_booking/${booking_id}`;
+        const title   = 'Mobile & Portable EV Charging Service Booking Cancel!';
+        const message = `We regret to inform you that your mobile & portable EV charging service booking (ID: ${booking_id}) has been cancelled by the admin.`;
+        
+        await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'Rider',  rider_id, rider_id, href);
+        await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
 
-    if(checkOrder.rsa_id) {
-        await db.execute(`DELETE FROM portable_charger_booking_assign WHERE order_id=? AND rider_id=?`, [booking_id, rider_id]);
-        await db.execute('UPDATE rsa SET running_order = running_order - 1 WHERE rsa_id = ?', [checkOrder.rsa_id]);
+        if(checkOrder.rsa_id) {
+            await db.execute(`DELETE FROM portable_charger_booking_assign WHERE order_id=? AND rider_id=?`, [booking_id, rider_id]);
+            await db.execute('UPDATE rsa SET running_order = running_order - 1 WHERE rsa_id = ?', [checkOrder.rsa_id]);
 
-        const message1 = `A Booking of the mobile & portable EV charging service booking has been cancelled by admin with booking id : ${booking_id}`;
-        await createNotification(title, message1, 'Portable Charging Booking', 'RSA', 'Rider', rider_id, checkOrder.rsa_id,  href);
-        await pushNotification(checkOrder.rsa_fcm_token, title, message1, 'RSAFCM', href);
-    } 
+            const message1 = `A Booking of the mobile & portable EV charging service booking has been cancelled by admin with booking id : ${booking_id}`;
+            await createNotification(title, message1, 'Portable Charging Booking', 'RSA', 'Rider', rider_id, checkOrder.rsa_id,  href);
+            await pushNotification(checkOrder.rsa_fcm_token, title, message1, 'RSAFCM', href);
+        }
+        const html = `<html>
+            <body>
+                <h4>Dear ${checkOrder.user_name},</h4>
+                <p>We would like to inform you that your recent booking for the mobile & portable EV charging service with PlusX Electric has been cancelled.</p><br />
+                <p>Booking Details:</p><br />
+                <p>Booking ID    : ${booking_id}</p>
+                <p>Date and Time : ${moment(`${checkOrder.slot_date} ${checkOrder.slot_time}`, 'YYYY-MM-DD HH:mm:ss').format('D MMM, YYYY, h:mm A')} </p>
+                <p>Location      : ${checkOrder.address}</p> <br />
+                <p>If you have any questions or wish to reschedule your booking, please don't hesitate to reach out to us through the PlusX Electric app or by contacting our support team.</p>
+                <p>Thank you for choosing PlusX Electric. We look forward to serving you again in the future.</p><br />
+                <p>Best regards,<br/> The PlusX Electric Team </p>
+            </body>
+        </html>`;
+        emailQueue.addEmail(checkOrder.rider_email, `Booking Cancellation Confirmation - PlusX Electric Mobile & Portable EV Charging Service (Booking ID : ${booking_id} )`, html);
 
-    const html = `<html>
-        <body>
-            <h4>Dear ${checkOrder.user_name},</h4>
-            <p>We would like to inform you that your recent booking for the mobile & portable EV charging service with PlusX Electric has been cancelled.</p><br />
-            <p>Booking Details:</p><br />
-            <p>Booking ID    : ${booking_id}</p>
-            <p>Date and Time : ${moment(`${checkOrder.slot_date} ${checkOrder.slot_time}`, 'YYYY-MM-DD HH:mm:ss').format('D MMM, YYYY, h:mm A')} </p>
-            <p>Location      : ${checkOrder.address}</p> <br />
-            <p>If you have any questions or wish to reschedule your booking, please don't hesitate to reach out to us through the PlusX Electric app or by contacting our support team.</p>
-            <p>Thank you for choosing PlusX Electric. We look forward to serving you again in the future.</p><br />
-            <p>Best regards,<br/> The PlusX Electric Team </p>
-        </body>
-    </html>`;
-    emailQueue.addEmail(checkOrder.rider_email, `Booking Cancellation Confirmation - PlusX Electric Mobile & Portable EV Charging Service (Booking ID : ${booking_id} )`, html);
-
-    const adminHtml = `<html>
-        <body>
-            <h4>Dear Admin,</h4>
-            <p>This is to inform you that admin has cancelled a booking for the mobile & portable EV charging service. Please see the details below for record-keeping and any necessary follow-up.</p> <br />
-            <p>Booking Details:</p><br />
-            <p>User Name    : ${checkOrder.user_name}</p>
-            <p>User Contact    : ${checkOrder.contact_no}</p>
-            <p>Booking ID    : ${booking_id}</p>
-            <p>Scheduled Date and Time : ${moment(`${checkOrder.slot_date} ${checkOrder.slot_time}`, 'YYYY-MM-DD HH:mm:ss').format('D MMM, YYYY, h:mm A')}</p> 
-            <p>Location      : ${checkOrder.address}</p> <br />
-            <p>Thank you for your attention to this update.</p><br />
-            <p>Best regards,<br/> The PlusX Electric Team </p>
-        </body>
-    </html>`;
-    emailQueue.addEmail(process.env.MAIL_POD_ADMIN, `Mobile & Portable EV Charging Service Booking Cancellation ( :Booking ID : ${booking_id} )`, adminHtml);
-
+        const adminHtml = `<html>
+            <body>
+                <h4>Dear Admin,</h4>
+                <p>This is to inform you that admin has cancelled a booking for the mobile & portable EV charging service. Please see the details below for record-keeping and any necessary follow-up.</p> <br />
+                <p>Booking Details:</p><br />
+                <p>User Name    : ${checkOrder.user_name}</p>
+                <p>User Contact    : ${checkOrder.contact_no}</p>
+                <p>Booking ID    : ${booking_id}</p>
+                <p>Scheduled Date and Time : ${moment(`${checkOrder.slot_date} ${checkOrder.slot_time}`, 'YYYY-MM-DD HH:mm:ss').format('D MMM, YYYY, h:mm A')}</p> 
+                <p>Location      : ${checkOrder.address}</p> <br />
+                <p>Thank you for your attention to this update.</p><br />
+                <p>Best regards,<br/> The PlusX Electric Team </p>
+            </body>
+        </html>`;
+        emailQueue.addEmail(process.env.MAIL_POD_ADMIN, `Mobile & Portable EV Charging Service Booking Cancellation ( :Booking ID : ${booking_id} )`, adminHtml);
+    });
     return resp.json({ message: ['Booking has been cancelled successfully!'], status: 1, code: 200 });
 });
 
 export const customerChargerBookingList = async (req, resp) => {
     try {
-        const { page_no, customerId, status, start_date, end_date, search_text = '', scheduleFilters } = req.body;
+        const { 
+            page_no, customerId, status, start_date, end_date, search_text = '', scheduleFilters 
+        } = req.body;
 
         const { isValid, errors } = validateFields(req.body, {
             customerId : ["required"],
-            page_no : ["required"]
+            page_no    : ["required"]
         });
-        
         if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
         const params = {
@@ -751,19 +751,11 @@ export const customerChargerBookingList = async (req, resp) => {
             whereOperator    : ['=', "!="]
         };
         if (start_date && end_date) {
-            
-            const startToday = new Date(start_date);
-            const startFormattedDate = `${startToday.getFullYear()}-${(startToday.getMonth() + 1).toString()
-                .padStart(2, '0')}-${startToday.getDate().toString().padStart(2, '0')}`;
-                        
-            const givenStartDateTime    = startFormattedDate+' 00:00:01'; 
-            const modifiedStartDateTime = moment(givenStartDateTime).subtract(4, 'hours');
-            const start        = modifiedStartDateTime.format('YYYY-MM-DD HH:mm:ss')
-            
-            const endToday = new Date(end_date);
-            const formattedEndDate = `${endToday.getFullYear()}-${(endToday.getMonth() + 1).toString()
-                .padStart(2, '0')}-${endToday.getDate().toString().padStart(2, '0')}`;
-            const end = formattedEndDate+' 19:59:59';
+
+            //optimized code
+            const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours")
+            .format("YYYY-MM-DD HH:mm:ss");
+            const end = moment(end_date, "YYYY-MM-DD").format("YYYY-MM-DD") + " 19:59:59";
 
             params.whereField.push('created_at', 'created_at');
             params.whereValue.push(start, end);
@@ -827,7 +819,8 @@ export const failedChargerBookingList = async (req, resp) => {
         if (start_date && end_date) {
             
             //optimized code
-            const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours").format("YYYY-MM-DD HH:mm:ss");
+            const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours")
+            .format("YYYY-MM-DD HH:mm:ss");
             const end = moment(end_date, "YYYY-MM-DD").format("YYYY-MM-DD") + " 19:59:59";
 
             params.whereField.push('created_at', 'created_at');
@@ -876,11 +869,7 @@ export const failedchargerBookingDetails = async (req, resp) => {
             [booking_id]
         ); 
         if (bookingResult.length === 0) {
-            return resp.json({
-                status  : 0,
-                code    : 404,
-                message : 'Booking not found.',
-            });
+            return resp.json({ status : 0, code : 404, message : 'Booking not found.', });
         } 
         return resp.json({
             status  : 1,
@@ -926,8 +915,8 @@ const parseOptionalAmount = (value, defaultValue = 0) => {
 const getNextPackageId = async () => {
     const [rows] = await db.execute(
         `SELECT IFNULL(MAX(CAST(SUBSTRING(package_id, 5) AS UNSIGNED)), 0) AS lastSequence
-         FROM ${CHARGING_PACKAGES_TABLE}
-         WHERE package_id LIKE 'PKG-%'`
+        FROM ${CHARGING_PACKAGES_TABLE}
+        WHERE package_id LIKE 'PKG-%'`
     );
 
     return generatePackageId(rows[0].lastSequence);
@@ -936,110 +925,70 @@ const getNextPackageId = async () => {
 export const getChargingPackageByPackageId = async (package_id) => {
     const [rows] = await db.execute(
         `SELECT package_id, package_name, charging_capacity, price, price_per_unit, service_fee, status
-         FROM ${CHARGING_PACKAGES_TABLE}
-         WHERE package_id=? AND is_deleted=0 AND status=1
-         LIMIT 1`,
-        [package_id]
+        FROM ${CHARGING_PACKAGES_TABLE}
+        WHERE package_id=? AND is_deleted=0 AND status=1
+        LIMIT 1`, [package_id]
     );
-
     return rows.length ? formatPackageRow(rows[0]) : null;
 };
 
 export const AddChargingPackage = asyncHandler(async (req, resp) => {
     try {
         const {
-            package_name,
-            charging_capacity,
-            price,
-            price_per_unit,
-            service_fee,
-            status = 1,
+            package_name, charging_capacity, price, price_per_unit, service_fee, status = 1,
         } = req.body;
 
         const { isValid, errors } = validateFields(
+            { package_name, charging_capacity, price, },
             {
-                package_name,
-                charging_capacity,
-                price,
-            },
-            {
-                package_name: ["required"],
-                charging_capacity: ["required"],
-                price: ["required"],
+                package_name      : ["required"],
+                charging_capacity : ["required"],
+                price             : ["required"],
             }
         );
-
         if (!isValid)
             return resp.json({ status: 0, code: 422, message: errors });
 
         const packagePrice = parsePackagePrice(price);
         if (packagePrice == null) {
-            return resp.json({
-                status: 0,
-                code: 422,
-                message: ["Price must be a number greater than 0."]
-            });
+            return resp.json({ status: 0, code: 422, message: ["Price must be a number greater than 0."] });
         }
-
         const packagePricePerUnit = parseOptionalAmount(price_per_unit);
         if (packagePricePerUnit == null) {
             return resp.json({
-                status: 0,
-                code: 422,
+                status: 0, code: 422,
                 message: ["Price per unit must be a number greater than or equal to 0."]
             });
         }
-
         const packageServiceFee = parseOptionalAmount(service_fee);
         if (packageServiceFee == null) {
             return resp.json({
-                status: 0,
-                code: 422,
+                status: 0, code: 422,
                 message: ["Service fee must be a number greater than or equal to 0."]
             });
         }
-
         const [checkPackage] = await db.execute(
-            `SELECT id FROM ${CHARGING_PACKAGES_TABLE} WHERE package_name=? AND is_deleted=0`,
-            [package_name]
+            `SELECT id FROM ${CHARGING_PACKAGES_TABLE} WHERE package_name=? AND is_deleted=0`, [package_name]
         );
-
-        if (checkPackage.length > 0)
-            return resp.json({
-                status: 0,
-                message: "Package already exists."
-            });
+        if (checkPackage.length > 0) return resp.json({ status: 0, message: "Package already exists." });
 
         const package_id = await getNextPackageId();
 
         const insert = await insertRecord(
             CHARGING_PACKAGES_TABLE,
             [
-                "package_id",
-                "package_name",
-                "charging_capacity",
-                "price",
-                "price_per_unit",
-                "service_fee",
-                "status"
-            ],
-            [
-                package_id,
-                package_name,
-                charging_capacity,
-                packagePrice,
-                packagePricePerUnit,
-                packageServiceFee,
-                status
+                "package_id", "package_name", "charging_capacity", "price", "price_per_unit",
+                "service_fee", "status"
+            ], [
+                package_id, package_name, charging_capacity, packagePrice, packagePricePerUnit,
+                packageServiceFee, status
             ]
         );
-
         return resp.json({
             status: insert.affectedRows ? 1 : 0,
             code: 200,
             message: insert.affectedRows
-                ? "Charging package added successfully."
-                : "Failed to add package.",
+                ? "Charging package added successfully." : "Failed to add package.",
             data: insert.affectedRows ? {
                 package_id,
                 package_name,
@@ -1062,44 +1011,31 @@ export const ChargingPackageList = asyncHandler(async (req, resp) => {
         const { isValid, errors } = validateFields(req.body, {
             page_no: ["required"]
         });
-
         if (!isValid) {
-            return resp.json({
-                status: 0,
-                code: 422,
-                message: errors
-            });
+            return resp.json({ status: 0, code: 422, message: errors });
         }
-
         const result = await getPaginatedData({
-            tableName: CHARGING_PACKAGES_TABLE,
-            columns: `
-                id,
-                package_id,
-                package_name,
-                CAST(charging_capacity AS UNSIGNED) AS charging_capacity,
-                price,
-                price_per_unit,
-                service_fee,
-                status
+            tableName : CHARGING_PACKAGES_TABLE,
+            columns   : `
+                id, package_id, package_name, CAST(charging_capacity AS UNSIGNED) AS charging_capacity,
+                price, price_per_unit, service_fee, status
             `,
-            sortColumn: 'id',
-            sortOrder: 'DESC',
+            sortColumn : 'id',
+            sortOrder  : 'DESC',
             page_no,
-            limit: 10,
-            liveSearchFields: ['package_id', 'package_name'],
-            liveSearchTexts: [search_text, search_text],
-            whereField: ['is_deleted'],
-            whereValue: [0],
+            limit            : 10,
+            liveSearchFields : ['package_id', 'package_name'],
+            liveSearchTexts  : [search_text, search_text],
+            whereField       : ['is_deleted'],
+            whereValue       : [0],
         });
-
         return resp.json({
-            status: 1,
-            code: 200,
-            message: ["Charging Package List fetched successfully!"],
-            data: result.data,
-            total_page: result.totalPage,
-            total: result.total
+            status     : 1,
+            code       : 200,
+            message    : ["Charging Package List fetched successfully!"],
+            data       : result.data,
+            total_page : result.totalPage,
+            total      : result.total
         });
 
     } catch (error) {

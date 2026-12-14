@@ -15,6 +15,12 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 import { tryCatchErrorHandler } from "../../middleware/errorHandler.js";
 
+
+import { taskQueue  } from "../../taskQueue.js";
+export function addTaskQ(fn) {
+    return taskQueue.add(fn);
+}
+
 export const getActivePodList = asyncHandler(async (req, resp) => {
     const { booking_id, booking_type } = mergeParam(req);
     const { isValid, errors } = validateFields(mergeParam(req), { booking_id: ["required"], booking_type: ["required"]});
@@ -132,23 +138,26 @@ export const rejectBooking = asyncHandler(async (req, resp) => {
     if(insert.affectedRows == 0) return resp.json({ message: ['Oops! Something went wrong! Please Try Again'], status: 0, code: 200 });
 
     await insertRecord('portable_charger_booking_rejected', ['booking_id', 'rsa_id', 'rider_id', 'reason'],[booking_id, rsa_id, checkOrder.rider_id, reason]);
-    await db.execute(`DELETE FROM portable_charger_booking_assign WHERE order_id=? AND rsa_id=?`, [booking_id, rsa_id]);
 
-    const href    = `portable_charger_booking/${booking_id}`;
-    const title   = 'Booking Rejected';
-    const message = `Driver has rejected the mobile & portable EV charging service booking with booking id: ${booking_id}`;
-    await createNotification(title, message, 'Portable Charging Booking', 'Admin', 'RSA', rsa_id, '', href);
+    addTaskQ(async () => {   
 
-    const html = `<html>
-        <body>
-            <h4>Dear Admin,</h4>
-            <p>Driver has rejected the mobile & portable EV charging service booking. please assign one Driver on this booking</p> <br />
-            <p>Booking ID: ${booking_id}</p>
-            <p>Best Regards,<br/> The PlusX Electric Team </p>
-        </body>
-    </html>`;
-    emailQueue.addEmail(process.env.MAIL_POD_ADMIN, `POD Service Booking rejected - ${booking_id}`, html);
+        await db.execute(`DELETE FROM portable_charger_booking_assign WHERE order_id=? AND rsa_id=?`, [booking_id, rsa_id]);
 
+        const href    = `portable_charger_booking/${booking_id}`;
+        const title   = 'Booking Rejected';
+        const message = `Driver has rejected the mobile & portable EV charging service booking with booking id: ${booking_id}`;
+        await createNotification(title, message, 'Portable Charging Booking', 'Admin', 'RSA', rsa_id, '', href);
+
+        const html = `<html>
+            <body>
+                <h4>Dear Admin,</h4>
+                <p>Driver has rejected the mobile & portable EV charging service booking. please assign one Driver on this booking</p> <br />
+                <p>Booking ID: ${booking_id}</p>
+                <p>Best Regards,<br/> The PlusX Electric Team </p>
+            </body>
+        </html>`;
+        emailQueue.addEmail(process.env.MAIL_POD_ADMIN, `POD Service Booking rejected - ${booking_id}`, html);
+    });
     return resp.json({ message: ['Booking has been rejected successfully!'], status: 1, code: 200 });
 });
 
@@ -159,10 +168,8 @@ const acceptBooking = async (req, resp) => {
     const checkOrder = await queryDB(`
         SELECT rider_id, 
             (SELECT fcm_token FROM riders WHERE rider_id = portable_charger_booking_assign.rider_id limit 1) AS fcm_token
-        FROM 
-            portable_charger_booking_assign
-        WHERE 
-            order_id = ? AND rsa_id = ? AND status = 0
+        FROM portable_charger_booking_assign
+        WHERE order_id = ? AND rsa_id = ? AND status = 0
         LIMIT 1 `, [ booking_id, rsa_id ] 
     );
     if (!checkOrder) {
@@ -172,22 +179,28 @@ const acceptBooking = async (req, resp) => {
         'SELECT COUNT(*) as count FROM portable_charger_history WHERE rsa_id = ? AND order_status = "A" AND booking_id = ?',[rsa_id, booking_id]
     );
     if (ordHistoryCount.count === 0) {
-        await updateRecord('portable_charger_booking', {status: 'A', rsa_id}, ['booking_id'], [booking_id]);
-
-        const href    = `portable_charger_booking/${booking_id}`;
-        const title   = 'Mobile & Portable EV Charging Service Booking!';
-        const message = `Booking Accepted! ${booking_id}`;
-        await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
         
-        await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
-
-        await db.execute('UPDATE portable_charger_booking_assign SET status = 1 WHERE order_id = ? AND rsa_id = ?', [booking_id, rsa_id]);
         const insert = await insertRecord('portable_charger_history', [
             'booking_id', 'rider_id', 'order_status', 'rsa_id', 'latitude', 'longitude'
         ],[
             booking_id, checkOrder.rider_id, "A", rsa_id, latitude, longitude
         ]);
         if(insert.affectedRows == 0) return resp.json({ message: ['Oops! Something went wrong! Please Try Again'], status: 0, code: 200 });
+        
+        addTaskQ(async () => {
+            await updateRecord('portable_charger_booking', {status: 'A', rsa_id}, ['booking_id'], [booking_id]);
+            await db.execute(`
+                UPDATE portable_charger_booking_assign 
+                SET status = 1 
+                WHERE order_id = ? AND rsa_id = ?`, [booking_id, rsa_id]
+            );
+            const href    = `portable_charger_booking/${booking_id}`;
+            const title   = 'Mobile & Portable EV Charging Service Booking!';
+            const message = `Booking Accepted! ${booking_id}`;
+            await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
+            
+            await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+        });
 
         return resp.json({ message: ['POD Booking accepted successfully!'], status: 1, code: 200 });
     } else {
@@ -200,22 +213,18 @@ const driverEnroute = async (req, resp) => {
     const { booking_id, rsa_id, latitude, longitude } = mergeParam(req);
 
     const checkOrder = await queryDB(`
-        SELECT rider_id, 
-            (SELECT fcm_token FROM riders WHERE rider_id = portable_charger_booking_assign.rider_id limit 1) AS fcm_token
-        FROM 
-            portable_charger_booking_assign
-        WHERE 
-            order_id = ? AND rsa_id = ? AND status = 1
-        LIMIT 1
-    `,[booking_id, rsa_id]);
-
+        SELECT 
+            rider_id, (SELECT fcm_token FROM riders WHERE rider_id = portable_charger_booking_assign.rider_id limit 1) AS fcm_token
+        FROM portable_charger_booking_assign
+        WHERE order_id = ? AND rsa_id = ? AND status = 1
+        LIMIT 1 `,[booking_id, rsa_id]
+    );
     if (!checkOrder) {
         return resp.json({ message: [`Sorry no booking found with this booking id ${booking_id}`], status: 0, code: 404 });
     }
     const ordHistoryCount = await queryDB(
         `SELECT 
-            COUNT(*) as count,
-            (SELECT count(*) FROM portable_charger_history WHERE booking_id = ? AND rsa_id = ? AND order_status = "A" ) AS check_stage 
+            COUNT(*) as count, (SELECT count(*) FROM portable_charger_history WHERE booking_id = ? AND rsa_id = ? AND order_status = "A" ) AS check_stage 
         FROM portable_charger_history 
         WHERE rsa_id = ? AND order_status = "ER" AND booking_id = ?`, [booking_id, rsa_id, rsa_id, booking_id]
     );
@@ -229,15 +238,15 @@ const driverEnroute = async (req, resp) => {
         );
         if(insert.affectedRows == 0) return resp.json({ message: ['Oops! Something went wrong! Please Try Again'], status: 0, code: 200 });
 
-        await updateRecord('portable_charger_booking', {status: 'ER'}, ['booking_id' ], [booking_id ]);
+        addTaskQ(async () => { 
+            await updateRecord('portable_charger_booking', {status: 'ER'}, ['booking_id' ], [booking_id ]);
 
-        const href    = `portable_charger_booking/${booking_id}`;
-        const title   = 'Mobile & Portable EV Charging Service Booking!';
-        const message = `PlusX Electric team is on the way!`;
-        await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
-        //await createNotification(title, message, 'Portable Charging Booking', 'Admin', 'RSA', rsa_id, '', href);
-        await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
-
+            const href    = `portable_charger_booking/${booking_id}`;
+            const title   = 'Mobile & Portable EV Charging Service Booking!';
+            const message = `PlusX Electric team is on the way!`;
+            await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
+            await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+        });
         return resp.json({ message : ['PlusX Electric team is on the way!  Please have your EV ready for charging.'], status: 1, code: 200 });
     } else {
         return resp.json({ message : ['Sorry this is a duplicate entry!'], status: 0, code: 200 });
@@ -248,22 +257,17 @@ const reachedLocation = async (req, resp) => {
     const { booking_id, rsa_id, latitude, longitude } = mergeParam(req);
 
     const checkOrder = await queryDB(`
-        SELECT rider_id, 
-            (SELECT fcm_token FROM riders WHERE rider_id = portable_charger_booking_assign.rider_id limit 1) AS fcm_token
-        FROM 
-            portable_charger_booking_assign
-        WHERE 
-            order_id = ? AND rsa_id = ? AND status = 1
-        LIMIT 1
-    `,[booking_id, rsa_id]);
-
+        SELECT rider_id, (SELECT fcm_token FROM riders WHERE rider_id = portable_charger_booking_assign.rider_id limit 1) AS fcm_token
+        FROM portable_charger_booking_assign
+        WHERE order_id = ? AND rsa_id = ? AND status = 1
+        LIMIT 1 `,[booking_id, rsa_id]
+    );
     if (!checkOrder) {
         return resp.json({ message: [`Sorry no booking found with this booking id ${booking_id}`], status: 0, code: 404 });
     }
     const ordHistoryCount = await queryDB( `
         SELECT 
-            COUNT(*) as count,
-            (SELECT count(*) FROM portable_charger_history WHERE booking_id = ? AND rsa_id = ? AND order_status = "ER" ) AS check_stage
+            COUNT(*) as count, (SELECT count(*) FROM portable_charger_history WHERE booking_id = ? AND rsa_id = ? AND order_status = "ER" ) AS check_stage
         FROM portable_charger_history 
         WHERE rsa_id = ? AND order_status = "RL" AND booking_id = ?`,[booking_id, rsa_id, rsa_id, booking_id]
     );
@@ -277,15 +281,16 @@ const reachedLocation = async (req, resp) => {
         );
         if(insert.affectedRows == 0) return resp.json({ message: ['Oops! Something went wrong! Please Try Again'], status: 0, code: 200 });
 
-        await updateRecord('portable_charger_booking', {status: 'RL', rsa_id}, ['booking_id'], [booking_id] );
+        addTaskQ(async () => { 
 
-        const href    = `portable_charger_booking/${booking_id}`;
-        const title   = 'Mobile & Portable EV Charging Service Booking!';
-        const message = `The POD has arrived. Please unlock your EV.`;
-         await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
-        // await createNotification(title, message, 'Portable Charging Booking', 'Admin', 'RSA', rsa_id, '', href);
-        await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+            await updateRecord('portable_charger_booking', {status: 'RL', rsa_id}, ['booking_id'], [booking_id] );
 
+            const href    = `portable_charger_booking/${booking_id}`;
+            const title   = 'Mobile & Portable EV Charging Service Booking!';
+            const message = `The POD has arrived. Please unlock your EV.`;
+            await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
+            await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+        });
         return resp.json({ message: ['The Portable Power Pod has arrived. Please unlock your EV.'], status: 1, code: 200 });
     } else {
         return resp.json({ message: ['Sorry this is a duplicate entry!'], status: 0, code: 200 });
@@ -300,13 +305,10 @@ const chargingStart = async (req, resp) => {
     const checkOrder = await queryDB(`
         SELECT rider_id, 
             (SELECT fcm_token FROM riders WHERE rider_id = portable_charger_booking_assign.rider_id limit 1) AS fcm_token
-        FROM 
-            portable_charger_booking_assign
-        WHERE 
-            order_id = ? AND rsa_id = ? AND status = 1
-        LIMIT 1
-    `,[booking_id, rsa_id]);
-    
+        FROM portable_charger_booking_assign
+        WHERE order_id = ? AND rsa_id = ? AND status = 1
+        LIMIT 1 `,[booking_id, rsa_id]
+    );
     const images = req.files['image'] ? req.files['image'].map(file => file.filename).join('*') : '';
 
     if (!checkOrder) {
@@ -332,18 +334,18 @@ const chargingStart = async (req, resp) => {
             [booking_id, checkOrder.rider_id, rsa_id, latitude, longitude, podData, images, guideline, remark]
         );
         if(insert.affectedRows == 0) return resp.json({ message: ['Oops! Something went wrong! Please Try Again'], status: 0, code: 200 });
+        
+        addTaskQ(async () => { 
+            let addressAlert = ( parseInt(guideline) > 0 ) ? remark : '';
+            await updateRecord('portable_charger_booking', {status: 'CS', rsa_id, pod_id, start_charging_level: sumOfLevel, address_alert : addressAlert }, ['booking_id'], [booking_id] );
+            await updateRecord('pod_devices', { charging_status : 1, latitude, longitude}, ['pod_id'], [pod_id] );
 
-        let addressAlert = ( parseInt(guideline) > 0 ) ? remark : '';
-        await updateRecord('portable_charger_booking', {status: 'CS', rsa_id, pod_id, start_charging_level: sumOfLevel, address_alert : addressAlert }, ['booking_id'], [booking_id] );
-        await updateRecord('pod_devices', { charging_status : 1, latitude, longitude}, ['pod_id'], [pod_id] );
-
-        const href    = `portable_charger_booking/${booking_id}`;
-        const title   = 'Mobile & Portable EV Charging Service Booking!';
-        const message = `The POD has started charging your EV!`;
-        await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
-        // await createNotification(title, message, 'Portable Charging Booking', 'Admin', 'RSA', rsa_id, '', href);
-        await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
-
+            const href    = `portable_charger_booking/${booking_id}`;
+            const title   = 'Mobile & Portable EV Charging Service Booking!';
+            const message = `The POD has started charging your EV!`;
+            await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
+            await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+        });
         return resp.json({ message: ['Charging has started. The Pod is now powering your EV!'], status: 1, code: 200 });
     } else {
         return resp.json({ message: ['Sorry this is a duplicate entry!'], status: 0, code: 200 });
@@ -356,18 +358,13 @@ const chargingComplete = async (req, resp) => {
     if (!req.files || !req.files['image']) return resp.status(405).json({ message: ["Vehicle Image is required"], status: 0, code: 405, error: true });
 
     const checkOrder = await queryDB(`
-        SELECT 
-            pcba.rider_id, r.rider_name, r.rider_email, r.fcm_token,
+        SELECT pcba.rider_id, r.rider_name, r.rider_email, r.fcm_token,
             (SELECT pcb.pod_id FROM portable_charger_booking AS pcb WHERE pcb.booking_id = pcba.order_id LIMIT 1) AS pod_id
-        FROM 
-            portable_charger_booking_assign AS pcba
-        LEFT JOIN
-            riders AS r ON r.rider_id = pcba.rider_id
-        WHERE 
-            pcba.order_id =? AND pcba.rsa_id = ? AND pcba.status = 1
-        LIMIT 1
-    `,[booking_id, rsa_id]);
-    
+        FROM portable_charger_booking_assign AS pcba
+        LEFT JOIN riders AS r ON r.rider_id = pcba.rider_id
+        WHERE pcba.order_id =? AND pcba.rsa_id = ? AND pcba.status = 1
+        LIMIT 1 `,[booking_id, rsa_id]
+    );
     const images = req.files['image'] ? req.files['image'].map(file => file.filename).join('*') : '';
 
     if (!checkOrder) {
@@ -375,8 +372,7 @@ const chargingComplete = async (req, resp) => {
     }
     const ordHistoryCount = await queryDB(
         `SELECT 
-            COUNT(*) as count,
-            (SELECT count(*) FROM portable_charger_history WHERE booking_id = ? AND rsa_id = ? AND order_status = "CS" ) AS check_stage  
+            COUNT(*) as count, (SELECT count(*) FROM portable_charger_history WHERE booking_id = ? AND rsa_id = ? AND order_status = "CS" ) AS check_stage  
         FROM portable_charger_history 
         WHERE rsa_id = ? AND order_status = "CC" AND booking_id = ?`,[ booking_id, rsa_id, rsa_id, booking_id ]
     );
@@ -395,27 +391,30 @@ const chargingComplete = async (req, resp) => {
         );
         if(insert.affectedRows == 0) return resp.json({ message: ['Oops! Something went wrong! Please Try Again'], status: 0, code: 200 });
 
-        await updateRecord('portable_charger_booking', {status: 'CC', rsa_id, end_charging_level:sumOfLevel }, ['booking_id'], [booking_id] );
-        await db.execute( `UPDATE pod_devices SET charging_status = 0, temp1 = temp1 + 30, temp2 = temp2 + 25 WHERE pod_id = ?`, [checkOrder.pod_id] );
+        addTaskQ(async () => { 
 
-        const href    = `portable_charger_booking/${booking_id}`;
-        const title   = 'Mobile & Portable EV Charging Service Booking!';
-        const message = `Charging complete. Please lock your EV.`;
+            await updateRecord('portable_charger_booking', {status: 'CC', rsa_id, end_charging_level:sumOfLevel }, ['booking_id'], [booking_id] );
+            await db.execute( `UPDATE pod_devices SET charging_status = 0, temp1 = temp1 + 30, temp2 = temp2 + 25 WHERE pod_id = ?`, [checkOrder.pod_id] );
 
-        await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
-        
-        await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+            const href    = `portable_charger_booking/${booking_id}`;
+            const title   = 'Mobile & Portable EV Charging Service Booking!';
+            const message = `Charging complete. Please lock your EV.`;
 
-        const html = `<html>
-            <body>
-                <h4>Dear ${checkOrder.rider_name}</h4>
-                <p>Thank you for choosing PlusX Electric for your Mobile & Portable EV Charging Service. We're pleased to inform you that the service has been successfully completed.</p>
-                <p>We truly appreciate your trust in us and look forward to serving you again in the future.</p>
-                <p>Best Regards,<br/>PlusX Electric Team </p>
-            </body>
-        </html>`;
-        emailQueue.addEmail(checkOrder.rider_email, 'PlusX Electric: Your Mobile & Portable EV Charging Service Booking is Now Complete', html); 
-        await portableChargerInvoice(checkOrder.rider_id, booking_id); 
+            await createNotification(title, message, 'Portable Charging Booking', 'Rider', 'RSA', rsa_id, checkOrder.rider_id, href);
+            
+            await pushNotification(checkOrder.fcm_token, title, message, 'RDRFCM', href);
+
+            const html = `<html>
+                <body>
+                    <h4>Dear ${checkOrder.rider_name}</h4>
+                    <p>Thank you for choosing PlusX Electric for your Mobile & Portable EV Charging Service. We're pleased to inform you that the service has been successfully completed.</p>
+                    <p>We truly appreciate your trust in us and look forward to serving you again in the future.</p>
+                    <p>Best Regards,<br/>PlusX Electric Team </p>
+                </body>
+            </html>`;
+            emailQueue.addEmail(checkOrder.rider_email, 'PlusX Electric: Your Mobile & Portable EV Charging Service Booking is Now Complete', html); 
+            await portableChargerInvoice(checkOrder.rider_id, booking_id); 
+        });
         return resp.json({ message: [`Charging complete. Don't forget to lock your EV.`], status: 1, code: 200 });
     } else {
         return resp.json({ message: ['Sorry this is a duplicate entry!'], status: 0, code: 200 });

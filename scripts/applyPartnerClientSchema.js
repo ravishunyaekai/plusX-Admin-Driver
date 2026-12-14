@@ -70,6 +70,19 @@ const run = async () => {
     await addColumn('partner_charging_stations', 'agreement_document', 'VARCHAR(255) NULL DEFAULT NULL');
     await addColumn('partner_charging_stations', 'plusx_revenue_share', 'DECIMAL(10, 2) NULL DEFAULT NULL');
     await addColumn('partner_charging_stations', 'customer_revenue_share', 'DECIMAL(10, 2) NULL DEFAULT NULL');
+    await addColumn('partner_charging_stations', 'show_on_public_list', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1=Yes, 0=No'");
+    await addColumn('partner_charging_stations', 'cover_image', 'VARCHAR(255) NULL DEFAULT NULL');
+
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS partner_charging_station_gallery (
+            id          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            station_id  VARCHAR(50)  NOT NULL,
+            image_name  VARCHAR(255) NOT NULL,
+            created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_partner_station_gallery_station (station_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
 
     await addColumn('partner_chargers', 'overstay_charge_per_min', 'DECIMAL(10, 4) NULL DEFAULT NULL');
     await addColumn('partner_chargers', 'overstay_starts_in', 'DECIMAL(10, 2) NULL DEFAULT NULL');

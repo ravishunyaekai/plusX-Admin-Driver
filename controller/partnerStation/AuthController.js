@@ -131,7 +131,7 @@ export const stationDetails = asyncHandler(async (req, resp) => {
             station_id, station_name, station_type, emirates, address, latitude, longitude,
             country_code, invested_by, invested_by_name, remarks, agreement_document,
             plusx_revenue_share, customer_revenue_share,
-            operating_hours, station_status,
+            operating_hours, station_status, show_on_public_list,
             (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1) AS charger_count,
             (SELECT COUNT(*) FROM partner_chargers WHERE station_id = ? AND status = 1 AND charger_status = 'Available') AS available_chargers,
             ${formatDateTimeInQuery(['created_at', 'updated_at'])}

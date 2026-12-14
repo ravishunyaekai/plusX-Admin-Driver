@@ -417,8 +417,26 @@ const uploadRules = {
         folder: 'pod-offline-proof', fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 
     },
 
-    '/partner-station-add'  : { folder: 'partner-station-agreements', fields: ['agreement_document', 'agreementDocs'], maxCount: 1 },
-    '/partner-station-edit' : { folder: 'partner-station-agreements', fields: ['agreement_document', 'agreementDocs'], maxCount: 1 },
+    '/partner-station-add'  : {
+        folder: 'partner-station-agreements',
+        fields: [
+            'agreement_document',
+            'agreementDocs',
+            { name: 'cover_image', folder: 'partner-station-images', maxCount: 1 },
+            { name: 'shop_gallery', folder: 'partner-station-images', maxCount: 10 },
+        ],
+        maxCount: 1,
+    },
+    '/partner-station-edit' : {
+        folder: 'partner-station-agreements',
+        fields: [
+            'agreement_document',
+            'agreementDocs',
+            { name: 'cover_image', folder: 'partner-station-images', maxCount: 1 },
+            { name: 'shop_gallery', folder: 'partner-station-images', maxCount: 10 },
+        ],
+        maxCount: 1,
+    },
 };
 
 adminRoutes.forEach(({ method, path, handler }) => {

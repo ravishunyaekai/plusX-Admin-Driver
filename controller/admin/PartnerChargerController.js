@@ -1,6 +1,6 @@
 import moment from 'moment';
 import db from '../../config/db.js';
-import { mergeParam, formatDateTimeInQuery, formatDateInQuery, asyncHandler } from '../../utils.js';
+import { mergeParam, formatDateTimeInQuery, formatDateInQuery, asyncHandler, deleteFile } from '../../utils.js';
 import validateFields from '../../validation.js';
 import { queryDB, getPaginatedData, insertRecord, updateRecord } from '../../dbUtils.js';
 import { tryCatchErrorHandler } from '../../middleware/errorHandler.js';
@@ -13,6 +13,8 @@ const OPERATING_HOUR_WEEKDAYS = [
 ];
 
 const STATION_STATUSES = ['Active', 'Inactive', 'Under Maintenance'];
+const SHOW_ON_PUBLIC_LIST_OPTIONS = ['Yes', 'No'];
+const PARTNER_STATION_IMAGE_FOLDER = 'partner-station-images';
 
 const CHARGING_TYPES = ['Free', 'Paid'];
 const CHARGING_MODES = ['auto', 'manual', 'Automatic', 'Manual', 'Open', 'Userbase'];
@@ -80,9 +82,9 @@ export const appendCreatedAtRangeWhere = (whereField, whereValue, whereOperator,
 const STATION_DETAIL_COLUMNS = `
     station_id, station_name, station_type, emirates, address, latitude, longitude,
     country_code,
-    invested_by, invested_by_name, remarks, agreement_document,
+    invested_by, invested_by_name, remarks, agreement_document, cover_image,
     plusx_revenue_share, customer_revenue_share,
-    operating_hours, station_status, status,
+    operating_hours, station_status, show_on_public_list, status,
     ${formatDateTimeInQuery(['created_at', 'updated_at'])}
 `;
 
@@ -355,6 +357,15 @@ export const formatStationOperatingHours = (stored) => {
     };
 };
 
+const formatShowOnPublicList = (value) => {
+    if (value === 1 || value === '1' || value === true) return 'Yes';
+    if (value === 0 || value === '0' || value === false) return 'No';
+    const key = String(value ?? '').trim().toLowerCase();
+    if (key === 'yes') return 'Yes';
+    if (key === 'no') return 'No';
+    return value;
+};
+
 export const enrichPartnerStationRecord = (row) => {
     if (!row || typeof row !== 'object') return row;
     const formatted = formatStationOperatingHours(row.operating_hours);
@@ -363,6 +374,10 @@ export const enrichPartnerStationRecord = (row) => {
         always_open: formatted.always_open,
         operating_hours: formatted,
         ...(formatted.legacy_label ? { operating_hours_legacy: formatted.legacy_label } : {}),
+        ...(row.show_on_public_list !== undefined
+            ? { show_on_public_list: formatShowOnPublicList(row.show_on_public_list) }
+            : {}),
+        ...(row.cover_image !== undefined ? { station_image: row.cover_image } : {}),
     };
 };
 
@@ -372,6 +387,7 @@ const stationEnumPayload = () => ({
     /** @deprecated — use weekly schedule in operating_hours */
     operatingHours: [],
     stationStatuses: STATION_STATUSES,
+    showOnPublicListOptions: SHOW_ON_PUBLIC_LIST_OPTIONS,
     /** @deprecated use stationStatuses */
     administrativeStatuses: STATION_STATUSES,
     adminStatuses: STATION_STATUSES,
@@ -441,8 +457,22 @@ const parsePartnerStationBody = (body) => {
         remarks: String(body.remarks ?? '').trim(),
         plusx_revenue_share: body.plusx_revenue_share,
         customer_revenue_share: body.customer_revenue_share,
+        show_on_public_list: body.show_on_public_list,
         _rawBody: body,
     };
+};
+
+/** Yes/No dropdown stored as 1/0. Also accepts 1/0 and true/false. */
+const parseShowOnPublicList = (value) => {
+    if (isBlank(value)) return { empty: true, valid: false, value: null };
+    const key = String(value).trim().toLowerCase();
+    if (key === 'yes' || key === '1' || key === 'true') {
+        return { empty: false, valid: true, value: 1 };
+    }
+    if (key === 'no' || key === '0' || key === 'false') {
+        return { empty: false, valid: true, value: 0 };
+    }
+    return { empty: false, valid: false, value: null };
 };
 
 const parseRevenueShare = (value) => {
@@ -455,6 +485,39 @@ const parseRevenueShare = (value) => {
 const agreementFilename = (req) => req.files?.agreement_document?.[0]?.filename
     || req.files?.agreementDocs?.[0]?.filename
     || null;
+
+const coverImageFilename = (req) => req.files?.cover_image?.[0]?.filename || null;
+
+const galleryFilenames = (req) => (req.files?.shop_gallery || [])
+    .map((file) => file.filename)
+    .filter(Boolean);
+
+const stationImageBaseUrl = () => `${process.env.DIR_UPLOADS || ''}${PARTNER_STATION_IMAGE_FOLDER}/`;
+
+async function insertStationGallery(stationId, filenames) {
+    if (!filenames.length) return;
+    const values = filenames.map((filename) => [stationId, filename]);
+    const placeholders = values.map(() => '(?, ?)').join(', ');
+    await db.execute(
+        `INSERT INTO partner_charging_station_gallery (station_id, image_name) VALUES ${placeholders}`,
+        values.flat()
+    );
+}
+
+async function stationGalleryPayload(stationId) {
+    const [gallery] = await db.execute(
+        `SELECT id, image_name
+         FROM partner_charging_station_gallery
+         WHERE station_id = ?
+         ORDER BY id DESC`,
+        [stationId]
+    );
+    return {
+        gallery_data: gallery.map((row) => row.image_name),
+        gallery_id: gallery.map((row) => row.id),
+        base_url: stationImageBaseUrl(),
+    };
+}
 
 const resolveAgreementDocument = (req, body) => {
     const uploaded = agreementFilename(req);
@@ -509,6 +572,10 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
         errors.push('Station Status is invalid.');
     }
 
+    const showOnPublicList = parseShowOnPublicList(fields.show_on_public_list);
+    if (showOnPublicList.empty) errors.push('Show on Public Charging Station List is required.');
+    else if (!showOnPublicList.valid) errors.push('Show on Public Charging Station List is invalid.');
+
     const operatingPayload = parseOperatingHoursFromBody(fields._rawBody ?? {});
     const operatingValidation = validateOperatingHoursPayload(operatingPayload);
     if (!operatingValidation.isValid) {
@@ -523,6 +590,7 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
         operating_hours: operatingValidation.storage,
         plusx_revenue_share: plusxShare.valid ? plusxShare.num : null,
         customer_revenue_share: customerShare.valid ? customerShare.num : null,
+        show_on_public_list: showOnPublicList.valid ? showOnPublicList.value : null,
     };
 };
 
@@ -932,7 +1000,7 @@ export const partnerStationList = async (req, resp) => {
         const params = {
             tableName: ' partner_charging_stations AS ps',
             columns: `ps.station_id, ps.station_name, ps.station_type, ps.emirates, ps.country_code,
-                ps.station_status, ps.invested_by, ps.invested_by_name,
+                ps.station_status, ps.show_on_public_list, ps.invested_by, ps.invested_by_name,
                 (SELECT COUNT(*) FROM partner_chargers AS pc
                     WHERE pc.station_id = ps.station_id AND pc.status = 1) AS charger_count`,
             sortColumn: 'ps.id',
@@ -946,11 +1014,15 @@ export const partnerStationList = async (req, resp) => {
             whereOperator,
         };
         const result = await getPaginatedData(params);
+        const data = (result.data || []).map((row) => ({
+            ...row,
+            show_on_public_list: formatShowOnPublicList(row.show_on_public_list),
+        }));
         return resp.json({
             status: 1,
             code: 200,
             message: ['Station list fetched successfully!'],
-            data: result.data,
+            data,
             total_page: result.totalPage,
             total: result.total,
         });
@@ -972,7 +1044,13 @@ export const partnerStationFormData = asyncHandler(async (req, resp) => {
         if (!station) {
             return resp.json({ status: 0, code: 404, message: ['Station not found.'] });
         }
-        payload.stationData = enrichPartnerStationRecord(station);
+        const gallery = await stationGalleryPayload(station_id);
+        payload.stationData = {
+            ...enrichPartnerStationRecord(station),
+            gallery_data: gallery.gallery_data,
+            gallery_id: gallery.gallery_id,
+        };
+        Object.assign(payload, gallery);
     } else {
         payload.nextStationId = await generateNextStationId();
     }
@@ -999,6 +1077,7 @@ export const partnerStationDetail = asyncHandler(async (req, resp) => {
         code: 200,
         message: ['Station details fetched successfully!'],
         data: enrichPartnerStationRecord(station),
+        ...(await stationGalleryPayload(station_id)),
         ...stationEnumPayload(),
     });
 });
@@ -1024,6 +1103,7 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
         } = fields;
         const {
             latitude, longitude, operating_hours, plusx_revenue_share, customer_revenue_share,
+            show_on_public_list,
         } = validation;
 
         const station_id = await generateNextStationId();
@@ -1038,8 +1118,8 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
             [
                 'station_id', 'station_name', 'station_type', 'emirates', 'address',
                 'latitude', 'longitude', 'operating_hours', 'station_status', 'status',
-                'invested_by', 'invested_by_name', 'remarks', 'agreement_document',
-                'plusx_revenue_share', 'customer_revenue_share',
+                'invested_by', 'invested_by_name', 'remarks', 'agreement_document', 'cover_image',
+                'plusx_revenue_share', 'customer_revenue_share', 'show_on_public_list',
             ],
             [
                 station_id,
@@ -1056,14 +1136,18 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
                 invested_by_name,
                 remarks,
                 resolveAgreementDocument(req, body) ?? null,
+                coverImageFilename(req),
                 plusx_revenue_share,
                 customer_revenue_share,
+                show_on_public_list,
             ]
         );
 
         if (insert.affectedRows === 0) {
             return resp.json({ status: 0, code: 500, message: ['Failed to add station. Please try again.'] });
         }
+
+        await insertStationGallery(station_id, galleryFilenames(req));
 
         return resp.json({
             status: 1,
@@ -1099,14 +1183,16 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
         } = fields;
         const {
             latitude, longitude, operating_hours, plusx_revenue_share, customer_revenue_share,
+            show_on_public_list,
         } = validation;
 
         const exists = await queryDB(
-            `SELECT id FROM partner_charging_stations WHERE station_id = ? AND status = 1`,
+            `SELECT id, cover_image FROM partner_charging_stations WHERE station_id = ? AND status = 1`,
             [station_id]
         );
         if (!exists) return resp.json({ status: 0, code: 404, message: ['Station not found.'] });
 
+        const newCover = coverImageFilename(req);
         const updates = {
             station_name,
             station_type,
@@ -1121,12 +1207,18 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
             remarks,
             plusx_revenue_share,
             customer_revenue_share,
+            show_on_public_list,
+            cover_image: newCover || exists.cover_image || null,
         };
 
         const agreement = resolveAgreementDocument(req, body);
         if (agreement !== undefined) updates.agreement_document = agreement;
 
         await updateRecord('partner_charging_stations', updates, ['station_id'], [station_id]);
+        await insertStationGallery(station_id, galleryFilenames(req));
+        if (newCover && exists.cover_image && exists.cover_image !== newCover) {
+            deleteFile(PARTNER_STATION_IMAGE_FOLDER, exists.cover_image);
+        }
 
         return resp.json({ status: 1, code: 200, message: ['Station updated successfully!'] });
     } catch (error) {

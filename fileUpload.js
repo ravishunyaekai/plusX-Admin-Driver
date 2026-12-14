@@ -72,10 +72,21 @@ dotenv.config();
             limits: { fileSize: 10 * 1024 * 1024 }, //10 MB
             fileFilter,
         });
+        const uploadFields = fileFields.map((field) => (
+            field && typeof field === 'object'
+                ? {
+                    name: field.name,
+                    folder: field.folder || dirName,
+                    maxCount: field.maxCount || maxFiles,
+                }
+                : { name: field, folder: dirName, maxCount: maxFiles }
+        ));
+        const folderByField = Object.fromEntries(uploadFields.map((field) => [field.name, field.folder]));
+
         return (req, res, next) => {
-            const multerFields = fileFields.map(field => ({
-                name: field,
-                maxCount: maxFiles
+            const multerFields = uploadFields.map(field => ({
+                name: field.name,
+                maxCount: field.maxCount
             }));
             const uploadMethod = upload.fields(multerFields);
      
@@ -100,7 +111,7 @@ dotenv.config();
              
                         for (let i = 0; i < originalFiles.length; i++) {
                             const file = originalFiles[i];
-                            const s3FileName = await uploadFileToS3(file, dirName);
+                            const s3FileName = await uploadFileToS3(file, folderByField[field] || dirName);
              
                             file.filename = s3FileName;
                             console.log(" file.filename", file.filename);

@@ -8,8 +8,9 @@
 -- Usage:
 --   mysql -u USER -p DATABASE_NAME < sql/partner_charger_03_dec_2026.sql
 --
--- Tables (11):
+-- Tables (12):
 --   partner_charging_stations
+--   partner_charging_station_gallery
 --   partner_charging_clients
 --   partner_client_station_map
 --   partner_chargers
@@ -38,11 +39,13 @@ CREATE TABLE IF NOT EXISTS partner_charging_stations (
     invested_by_name   VARCHAR(150) NULL DEFAULT NULL,
     remarks            TEXT         NULL,
     agreement_document VARCHAR(255) NULL DEFAULT NULL COMMENT 'Agreement PDF filename',
+    cover_image        VARCHAR(255) NULL DEFAULT NULL COMMENT 'Cover image filename',
     plusx_revenue_share DECIMAL(10, 2) NULL DEFAULT NULL,
     customer_revenue_share DECIMAL(10, 2) NULL DEFAULT NULL,
     country_code       VARCHAR(10)  NOT NULL DEFAULT '+971',
     operating_hours    TEXT         NOT NULL COMMENT 'JSON: always_open + schedule { monday: { open, close, closed }, ... }',
     station_status     VARCHAR(40)  NOT NULL DEFAULT 'Active' COMMENT 'Active | Inactive | Under Maintenance',
+    show_on_public_list TINYINT(1)  NOT NULL DEFAULT 0 COMMENT '1=Yes, 0=No — Show on Public Charging Station List',
     status             TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1=active row, 0=soft deleted',
     created_at         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -51,6 +54,15 @@ CREATE TABLE IF NOT EXISTS partner_charging_stations (
     KEY idx_partner_station_emirates (emirates),
     KEY idx_partner_station_status (station_status),
     KEY idx_partner_station_type (station_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS partner_charging_station_gallery (
+    id          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    station_id  VARCHAR(50)  NOT NULL,
+    image_name  VARCHAR(255) NOT NULL,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_partner_station_gallery_station (station_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- -----------------------------------------------------------------------------

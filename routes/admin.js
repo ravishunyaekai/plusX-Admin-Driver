@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { authenticateAdmin } from "../middleware/admin/authenticationMiddleware.js";
+import { requireAdminModule } from "../middleware/admin/moduleAccessMiddleware.js";
 import { adminAuthorization } from "../middleware/admin/authorizeMiddleware.js";
 
 import { login, logout, forgotPassword, updatePassword } from "../controller/admin/AuthController.js";
@@ -45,7 +46,7 @@ import { addVendor, vendorList, vendorDetail, editVendor, allVendorList, addCust
 
 import {
     partnerChargersDashboard, partnerStationList, partnerStationDetail, partnerStationFormData,
-    partnerStationAdd, partnerStationEdit, allPartnerStationList, partnerChargerList,
+    partnerStationAdd, partnerStationEdit, deletePartnerStationGallery, allPartnerStationList, partnerChargerList,
     partnerChargerDetail, partnerChargerFormData, partnerChargerAdd, partnerChargerEdit, partnerChargersByStation
 } from '../controller/admin/PartnerChargerController.js';
 
@@ -341,6 +342,7 @@ const adminRoutes = [
     { method: 'post', path: '/partner-station-form-data', handler: partnerStationFormData },
     { method: 'post', path: '/partner-station-add',       handler: partnerStationAdd },
     { method: 'post', path: '/partner-station-edit',      handler: partnerStationEdit },
+    { method: 'post', path: '/partner-station-gallery-del', handler: deletePartnerStationGallery },
     { method: 'post', path: '/all-partner-station-list',  handler: allPartnerStationList },
     { method: 'post', path: '/partner-charger-list',      handler: partnerChargerList },
     { method: 'post', path: '/partner-charger-details',   handler: partnerChargerDetail },
@@ -447,7 +449,7 @@ adminRoutes.forEach(({ method, path, handler }) => {
     if (rule) {
         middlewares.push(handleFileUpload(rule.folder, rule.fields, rule.maxCount));
     }
-    middlewares.push(authenticateAdmin);
+    middlewares.push(authenticateAdmin, requireAdminModule);
     router[method](path, ...middlewares, handler);
 });
 

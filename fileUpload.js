@@ -114,7 +114,7 @@ dotenv.config();
                             const s3FileName = await uploadFileToS3(file, folderByField[field] || dirName);
              
                             file.filename = s3FileName;
-                            console.log(" file.filename", file.filename);
+                            // console.log(" file.filename", file.filename);
                         }
                     }
                     next();

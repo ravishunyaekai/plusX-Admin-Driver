@@ -519,6 +519,40 @@ async function stationGalleryPayload(stationId) {
     };
 }
 
+const parseGalleryIds = (raw) => {
+    if (raw == null || raw === '') return [];
+    let values = raw;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) return [];
+        try {
+            const parsed = JSON.parse(trimmed);
+            values = Array.isArray(parsed) ? parsed : trimmed.split(',');
+        } catch {
+            values = trimmed.split(',');
+        }
+    } else if (!Array.isArray(raw)) {
+        values = [raw];
+    }
+    return [...new Set(values.map((id) => String(id).trim()).filter(Boolean))];
+};
+
+async function deleteStationGalleryByIds(rawIds, stationId = null) {
+    const ids = parseGalleryIds(rawIds);
+    for (const galleryId of ids) {
+        const params = [galleryId];
+        let sql = `SELECT image_name FROM partner_charging_station_gallery WHERE id = ?`;
+        if (stationId) {
+            sql += ` AND station_id = ?`;
+            params.push(stationId);
+        }
+        const galleryData = await queryDB(`${sql} LIMIT 1`, params);
+        if (!galleryData) continue;
+        if (galleryData.image_name) deleteFile(PARTNER_STATION_IMAGE_FOLDER, galleryData.image_name);
+        await db.execute(`DELETE FROM partner_charging_station_gallery WHERE id = ?`, [galleryId]);
+    }
+}
+
 const resolveAgreementDocument = (req, body) => {
     const uploaded = agreementFilename(req);
     if (uploaded) return uploaded;
@@ -1215,6 +1249,10 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
         if (agreement !== undefined) updates.agreement_document = agreement;
 
         await updateRecord('partner_charging_stations', updates, ['station_id'], [station_id]);
+        await deleteStationGalleryByIds(
+            body.deleted_gallery_ids || body.remove_gallery_ids || body.gallery_ids_to_delete,
+            station_id
+        );
         await insertStationGallery(station_id, galleryFilenames(req));
         if (newCover && exists.cover_image && exists.cover_image !== newCover) {
             deleteFile(PARTNER_STATION_IMAGE_FOLDER, exists.cover_image);
@@ -1225,6 +1263,29 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
         console.error('partnerStationEdit:', error);
         tryCatchErrorHandler(req.originalUrl, error, resp);
     }
+});
+
+export const deletePartnerStationGallery = asyncHandler(async (req, resp) => {
+    const { gallery_id, station_id } = mergeParam(req);
+    if (!gallery_id) {
+        return resp.json({ status: 0, code: 422, message: ['Gallery Id is required'] });
+    }
+
+    const params = [gallery_id];
+    let sql = `SELECT image_name FROM partner_charging_station_gallery WHERE id = ?`;
+    if (station_id) {
+        sql += ` AND station_id = ?`;
+        params.push(station_id);
+    }
+    const galleryData = await queryDB(`${sql} LIMIT 1`, params);
+    if (!galleryData) {
+        return resp.json({ status: 0, code: 404, message: ['Gallery image not found'] });
+    }
+
+    if (galleryData.image_name) deleteFile(PARTNER_STATION_IMAGE_FOLDER, galleryData.image_name);
+    await db.execute(`DELETE FROM partner_charging_station_gallery WHERE id = ?`, [gallery_id]);
+
+    return resp.json({ status: 1, code: 200, message: ['Gallery image deleted successfully'] });
 });
 
 export const allPartnerStationList = asyncHandler(async (req, resp) => {

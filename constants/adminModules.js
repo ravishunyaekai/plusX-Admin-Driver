@@ -240,6 +240,7 @@ export const ADMIN_ROUTE_TO_MODULE = {
   '/partner-station-form-data': 'partner_chargers',
   '/partner-station-add': 'partner_chargers',
   '/partner-station-edit': 'partner_chargers',
+  '/partner-station-gallery-del': 'partner_chargers',
   '/all-partner-station-list': 'partner_chargers',
   '/partner-charger-list': 'partner_chargers',
   '/partner-charger-details': 'partner_chargers',

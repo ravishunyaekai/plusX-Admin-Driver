@@ -81,6 +81,7 @@ export const chargerDetails = asyncHandler(async (req, resp) => {
         SELECT
             pc.charger_id, pc.station_id, ps.station_name, pc.rated_power_kw, pc.charging_type,
             pc.unit_price, pc.charging_mode, pc.overstay_charge_per_min, pc.overstay_starts_in,
+            pc.latitude, pc.longitude,
             pc.manufacturer, pc.model, pc.serial_number,
             pc.charger_type, pc.connector_type, pc.connector_count, pc.input_supply,
             pc.max_output_voltage_v, ${formatDateInQuery(['pc.installation_date'])},

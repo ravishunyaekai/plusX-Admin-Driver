@@ -7,6 +7,8 @@ import { tryCatchErrorHandler } from '../../middleware/errorHandler.js';
 
 const STATION_TYPES = ['Public Station', 'Private Station', 'Private Stations'];
 const INVESTED_BY_OPTIONS = ['Client', 'PlusX Electric'];
+const AVAILABLE_FOR_OPTIONS = ['Open for all', 'Residents only'];
+const PARKING_FREE_OPTIONS = ['Yes', 'No'];
 
 const OPERATING_HOUR_WEEKDAYS = [
     'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
@@ -17,17 +19,23 @@ const SHOW_ON_PUBLIC_LIST_OPTIONS = ['Yes', 'No'];
 const PARTNER_STATION_IMAGE_FOLDER = 'partner-station-images';
 
 const CHARGING_TYPES = ['Free', 'Paid'];
-const CHARGING_MODES = ['auto', 'manual', 'Automatic', 'Manual', 'Open', 'Userbase'];
-const CHARGING_MODES_STORED = ['auto', 'manual', 'Open', 'Userbase'];
+const CHARGING_MODES = ['auto', 'manual', 'Automatic', 'Manual', 'Open', 'Userbase', 'User-Based'];
+const CHARGING_MODES_STORED = ['auto', 'manual'];
 const IOT_TYPES = ['Occupancy Sensor', 'Metering Sensor'];
 const CONNECTION_TYPES = ['WiFi', 'Sim', 'Ethernet'];
 
+/** Open / Automatic → auto; User-Based / Manual → manual (legacy Open/Userbase kept readable). */
 const normalizeChargingModeForStorage = (value) => {
     const key = String(value ?? '').trim().toLowerCase();
-    if (key === 'automatic' || key === 'auto') return 'auto';
-    if (key === 'manual') return 'manual';
-    if (key === 'open') return 'Open';
-    if (key === 'userbase' || key === 'user base' || key === 'user-base') return 'Userbase';
+    if (key === 'automatic' || key === 'auto' || key === 'open') return 'auto';
+    if (
+        key === 'manual'
+        || key === 'userbase'
+        || key === 'user base'
+        || key === 'user-base'
+        || key === 'user-based'
+        || key === 'user based'
+    ) return 'manual';
     return String(value ?? '').trim();
 };
 const CHARGER_STATUSES = ['Active', 'Inactive', 'Available', 'Faulty', 'Connection Pending', 'Charging'];
@@ -84,6 +92,8 @@ const STATION_DETAIL_COLUMNS = `
     country_code,
     invested_by, invested_by_name, remarks, agreement_document, cover_image,
     plusx_revenue_share, customer_revenue_share,
+    operated_by, amenities, description, available_for,
+    parking_free, parking_fee_per_hour,
     operating_hours, station_status, show_on_public_list, status,
     ${formatDateTimeInQuery(['created_at', 'updated_at'])}
 `;
@@ -115,7 +125,7 @@ const normalizeStationContactNumber = (contactNumber, countryCode) => {
 
 const CHARGER_DETAIL_COLUMNS = `
     charger_id, station_id, rated_power_kw, charging_type, unit_price, charging_mode,
-    overstay_charge_per_min, overstay_starts_in,
+    overstay_charge_per_min, overstay_starts_in, latitude, longitude,
     manufacturer, model, serial_number, charger_type, connector_type, connector_count,
     input_supply, max_output_voltage_v, ${formatDateInQuery(['installation_date'])},
     iot_type, iot_device_id, ${formatDateInQuery(['iot_installation_date'])},
@@ -366,6 +376,8 @@ const formatShowOnPublicList = (value) => {
     return value;
 };
 
+const formatParkingFree = formatShowOnPublicList;
+
 export const enrichPartnerStationRecord = (row) => {
     if (!row || typeof row !== 'object') return row;
     const formatted = formatStationOperatingHours(row.operating_hours);
@@ -376,6 +388,12 @@ export const enrichPartnerStationRecord = (row) => {
         ...(formatted.legacy_label ? { operating_hours_legacy: formatted.legacy_label } : {}),
         ...(row.show_on_public_list !== undefined
             ? { show_on_public_list: formatShowOnPublicList(row.show_on_public_list) }
+            : {}),
+        ...(row.parking_free !== undefined
+            ? { parking_free: formatParkingFree(row.parking_free) }
+            : {}),
+        ...(row.operated_by !== undefined
+            ? { operator_name: row.operated_by }
             : {}),
         ...(row.cover_image !== undefined ? { station_image: row.cover_image } : {}),
     };
@@ -388,6 +406,8 @@ const stationEnumPayload = () => ({
     operatingHours: [],
     stationStatuses: STATION_STATUSES,
     showOnPublicListOptions: SHOW_ON_PUBLIC_LIST_OPTIONS,
+    availableForOptions: AVAILABLE_FOR_OPTIONS,
+    parkingFreeOptions: PARKING_FREE_OPTIONS,
     /** @deprecated use stationStatuses */
     administrativeStatuses: STATION_STATUSES,
     adminStatuses: STATION_STATUSES,
@@ -458,8 +478,21 @@ const parsePartnerStationBody = (body) => {
         plusx_revenue_share: body.plusx_revenue_share,
         customer_revenue_share: body.customer_revenue_share,
         show_on_public_list: body.show_on_public_list,
+        operated_by: String(body.operated_by ?? body.operator_name ?? '').trim(),
+        amenities: String(body.amenities ?? body.station_amenities ?? '').trim(),
+        description: String(body.description ?? body.station_description ?? '').trim(),
+        available_for: normalizeAvailableFor(body.available_for),
+        parking_free: body.parking_free ?? body.is_parking_free,
+        parking_fee_per_hour: body.parking_fee_per_hour ?? body.parking_fee,
         _rawBody: body,
     };
+};
+
+const normalizeAvailableFor = (value) => {
+    const key = String(value ?? '').trim().toLowerCase();
+    if (key === 'open for all') return 'Open for all';
+    if (key === 'residents only' || key === 'resident only') return 'Residents only';
+    return String(value ?? '').trim();
 };
 
 /** Yes/No dropdown stored as 1/0. Also accepts 1/0 and true/false. */
@@ -475,7 +508,17 @@ const parseShowOnPublicList = (value) => {
     return { empty: false, valid: false, value: null };
 };
 
+/** Yes = free parking (1). No = paid parking (0) and requires parking_fee_per_hour. */
+const parseParkingFree = parseShowOnPublicList;
+
 const parseRevenueShare = (value) => {
+    if (isBlank(value)) return { empty: true, valid: false, num: null };
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 0) return { empty: false, valid: false, num: null };
+    return { empty: false, valid: true, num: Math.round(num * 100) / 100 };
+};
+
+const parseParkingFeePerHour = (value) => {
     if (isBlank(value)) return { empty: true, valid: false, num: null };
     const num = Number(value);
     if (!Number.isFinite(num) || num < 0) return { empty: false, valid: false, num: null };
@@ -610,6 +653,26 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
     if (showOnPublicList.empty) errors.push('Show on Public Charging Station List is required.');
     else if (!showOnPublicList.valid) errors.push('Show on Public Charging Station List is invalid.');
 
+    requireField(fields.operated_by, 'Operated By');
+    requireField(fields.amenities, 'Amenities');
+    requireField(fields.description, 'Description');
+    requireField(fields.available_for, 'Available For');
+    if (!isBlank(fields.available_for) && !AVAILABLE_FOR_OPTIONS.includes(fields.available_for)) {
+        errors.push('Available For is invalid.');
+    }
+
+    const parkingFree = parseParkingFree(fields.parking_free);
+    if (parkingFree.empty) errors.push('Parking Free is required.');
+    else if (!parkingFree.valid) errors.push('Parking Free is invalid.');
+
+    let parkingFeePerHour = null;
+    if (parkingFree.valid && parkingFree.value === 0) {
+        const fee = parseParkingFeePerHour(fields.parking_fee_per_hour);
+        if (fee.empty) errors.push('Parking Fee per Hour is required.');
+        else if (!fee.valid) errors.push('Parking Fee per Hour is invalid.');
+        else parkingFeePerHour = fee.num;
+    }
+
     const operatingPayload = parseOperatingHoursFromBody(fields._rawBody ?? {});
     const operatingValidation = validateOperatingHoursPayload(operatingPayload);
     if (!operatingValidation.isValid) {
@@ -625,6 +688,8 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
         plusx_revenue_share: plusxShare.valid ? plusxShare.num : null,
         customer_revenue_share: customerShare.valid ? customerShare.num : null,
         show_on_public_list: showOnPublicList.valid ? showOnPublicList.value : null,
+        parking_free: parkingFree.valid ? parkingFree.value : null,
+        parking_fee_per_hour: parkingFree.valid && parkingFree.value === 1 ? null : parkingFeePerHour,
     };
 };
 
@@ -636,6 +701,8 @@ const parsePartnerChargerBody = (body) => ({
     unit_price: body.unit_price ?? body.unitPrice ?? body.unit_price_aed,
     overstay_charge_per_min: body.overstay_charge_per_min ?? body.overstayCharges,
     overstay_starts_in: body.overstay_starts_in ?? body.overstayStart,
+    latitude: body.latitude ?? body.lat,
+    longitude: body.longitude ?? body.long ?? body.lng,
     charging_mode: normalizeChargingModeForStorage(
         body.charging_mode ?? body.chargingMode ?? ''
     ),
@@ -763,8 +830,18 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         return { empty: false, valid: true, num };
     };
 
-    const overstayCharge = parseOptionalNumber(fields.overstay_charge_per_min, 'Overstay Charges');
-    const overstayStart = parseOptionalNumber(fields.overstay_starts_in, 'Overstay Starts in');
+    const overstayCharge = parseOptionalNumber(fields.overstay_charge_per_min, 'Overstay Charge per Min');
+    const overstayStart = parseOptionalNumber(fields.overstay_starts_in, 'Overstay Starts In');
+    if (overstayCharge.empty) errors.push('Overstay Charge per Min is required.');
+    if (overstayStart.empty) errors.push('Overstay Starts In is required.');
+
+    const lat = parseStationCoord(fields.latitude, 'lat');
+    const lng = parseStationCoord(fields.longitude, 'lng');
+    if (lat.empty) errors.push('Latitude is required.');
+    else if (!lat.valid) errors.push('Latitude is invalid.');
+    if (lng.empty) errors.push('Longitude is required.');
+    else if (!lng.valid) errors.push('Longitude is invalid.');
+
     const iotInstallation = isBlank(fields.iot_installation_date)
         ? { empty: true, valid: true, sqlDate: null }
         : parseInstallationDate(fields.iot_installation_date);
@@ -787,8 +864,6 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
                 errors.push('Unit Price is invalid.');
             }
         }
-        if (overstayCharge.empty) errors.push('Overstay Charges is required when Charging Type is Paid.');
-        if (overstayStart.empty) errors.push('Overstay Start is required when Charging Type is Paid.');
     }
 
     const rated_power_kw = Number(fields.rated_power_kw);
@@ -804,8 +879,10 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         installation_date: installation.sqlDate,
         unit_price: chargingType === 'Paid' ? unit_price : null,
         charging_type: chargingType || 'Free',
-        overstay_charge_per_min: chargingType === 'Paid' && overstayCharge.valid ? overstayCharge.num : null,
-        overstay_starts_in: chargingType === 'Paid' && overstayStart.valid ? overstayStart.num : null,
+        overstay_charge_per_min: overstayCharge.valid ? overstayCharge.num : null,
+        overstay_starts_in: overstayStart.valid ? overstayStart.num : null,
+        latitude: lat.valid ? lat.num : null,
+        longitude: lng.valid ? lng.num : null,
         iot_installation_date: iotInstallation.valid ? iotInstallation.sqlDate : null,
     };
 };
@@ -1134,10 +1211,14 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
             invested_by,
             invested_by_name,
             remarks,
+            operated_by,
+            amenities,
+            description,
+            available_for,
         } = fields;
         const {
             latitude, longitude, operating_hours, plusx_revenue_share, customer_revenue_share,
-            show_on_public_list,
+            show_on_public_list, parking_free, parking_fee_per_hour,
         } = validation;
 
         const station_id = await generateNextStationId();
@@ -1154,6 +1235,8 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
                 'latitude', 'longitude', 'operating_hours', 'station_status', 'status',
                 'invested_by', 'invested_by_name', 'remarks', 'agreement_document', 'cover_image',
                 'plusx_revenue_share', 'customer_revenue_share', 'show_on_public_list',
+                'operated_by', 'amenities', 'description', 'available_for',
+                'parking_free', 'parking_fee_per_hour',
             ],
             [
                 station_id,
@@ -1174,6 +1257,12 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
                 plusx_revenue_share,
                 customer_revenue_share,
                 show_on_public_list,
+                operated_by,
+                amenities,
+                description,
+                available_for,
+                parking_free,
+                parking_fee_per_hour,
             ]
         );
 
@@ -1214,10 +1303,14 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
             invested_by,
             invested_by_name,
             remarks,
+            operated_by,
+            amenities,
+            description,
+            available_for,
         } = fields;
         const {
             latitude, longitude, operating_hours, plusx_revenue_share, customer_revenue_share,
-            show_on_public_list,
+            show_on_public_list, parking_free, parking_fee_per_hour,
         } = validation;
 
         const exists = await queryDB(
@@ -1242,6 +1335,12 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
             plusx_revenue_share,
             customer_revenue_share,
             show_on_public_list,
+            operated_by,
+            amenities,
+            description,
+            available_for,
+            parking_free,
+            parking_fee_per_hour,
             cover_image: newCover || exists.cover_image || null,
         };
 
@@ -1394,6 +1493,7 @@ export const partnerChargerDetail = asyncHandler(async (req, resp) => {
     const charger = await queryDB(
         `SELECT pc.charger_id, pc.station_id, ps.station_name, pc.rated_power_kw, pc.charging_type,
             pc.unit_price, pc.charging_mode, pc.overstay_charge_per_min, pc.overstay_starts_in,
+            pc.latitude, pc.longitude,
             pc.manufacturer, pc.model, pc.serial_number,
             pc.charger_type, pc.connector_type, pc.connector_count, pc.input_supply,
             pc.max_output_voltage_v, ${formatDateInQuery(['pc.installation_date'])},
@@ -1454,6 +1554,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             charging_type,
             overstay_charge_per_min,
             overstay_starts_in,
+            latitude,
+            longitude,
             iot_installation_date,
         } = validation;
 
@@ -1467,7 +1569,7 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             'partner_chargers',
             [
                 'charger_id', 'station_id', 'rated_power_kw', 'charging_type', 'unit_price', 'charging_mode',
-                'overstay_charge_per_min', 'overstay_starts_in',
+                'overstay_charge_per_min', 'overstay_starts_in', 'latitude', 'longitude',
                 'manufacturer', 'model', 'serial_number', 'charger_type', 'connector_type', 'connector_count',
                 'input_supply', 'max_output_voltage_v', 'installation_date', 'sim_iccid', 'imei',
                 'iot_type', 'iot_device_id', 'iot_installation_date',
@@ -1483,6 +1585,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
                 charging_mode,
                 overstay_charge_per_min,
                 overstay_starts_in,
+                latitude,
+                longitude,
                 manufacturer,
                 model,
                 serial_number,
@@ -1562,6 +1666,8 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             charging_type,
             overstay_charge_per_min,
             overstay_starts_in,
+            latitude,
+            longitude,
             iot_installation_date,
         } = validation;
 
@@ -1593,6 +1699,8 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             charger_status,
             overstay_charge_per_min,
             overstay_starts_in,
+            latitude,
+            longitude,
             iot_type,
             iot_device_id,
             iot_installation_date,

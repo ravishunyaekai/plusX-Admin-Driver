@@ -262,7 +262,6 @@ const parseOfflineDate = (value) => {
     if (isMissingDate(value)) return null;
     const trimmed = String(value).trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-
     const parsed = moment(trimmed, [
         'YYYY-MM-DD HH:mm:ss',
         'YYYY-MM-DDTHH:mm:ss',
@@ -281,14 +280,13 @@ const resolveOfflineDates = (booking_date, booking_completed_date, isCompleted) 
     // booking_completed_date only applies to Completed (PU); Confirmed / Not Converted / Cancelled store null.
     const bookingDate = parseOfflineDate(booking_date);
     const completedDate = isCompleted ? parseOfflineDate(booking_completed_date) : null;
-
+     
     if (!isMissingDate(booking_date) && !bookingDate) {
         return { error: 'Invalid booking_date.' };
     }
     if (isCompleted && !isMissingDate(booking_completed_date) && !completedDate) {
         return { error: 'Invalid booking_completed_date.' };
     }
-
     return { bookingDate, completedDate };
 };
 
@@ -503,7 +501,7 @@ const loadOfflineBookingDetails = async (request_id) => {
                 b.order_status, b.address AS pickup_address, b.emirates, b.location_link,
                 b.vehicle_data, b.battery_level, b.jump_start_required,
                 b.price, b.booking_price, b.mode_of_payment, b.rsa_id, b.van_id,
-                b.proof_of_transaction, b.service_terms_condition,
+                b.proof_of_transaction, b.service_terms_condition, b.booking_completed_time,
                 b.cancellation_remarks, b.cancelled_by, b.reason_for_non_conversion, b.lead_remarks,
                 (
                     SELECT h.driver_name
@@ -636,21 +634,10 @@ export const offlinePODBookingList = asyncHandler(async (req, resp) => {
         const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours").format("YYYY-MM-DD HH:mm:ss");
         const end   = moment(end_date, "YYYY-MM-DD").format("YYYY-MM-DD") + ' 19:59:59';
 
-        whereFields.push('created_at', 'created_at');
+        whereFields.push('booking_date', 'booking_date');
         whereValues.push(start, end);
         whereOperators.push('>=', '<=');
     }
-
-    // booking_date / booking_completed_date are DATE columns — no UTC offset needed.
-    if (booking_start_date && booking_end_date) {
-        whereFields.push('booking_date', 'booking_date');
-        whereValues.push(
-            moment(booking_start_date, 'YYYY-MM-DD').format('YYYY-MM-DD'),
-            moment(booking_end_date, 'YYYY-MM-DD').format('YYYY-MM-DD')
-        );
-        whereOperators.push('>=', '<=');
-    }
-
     if (booking_completed_start_date && booking_completed_end_date) {
         whereFields.push('booking_completed_date', 'booking_completed_date');
         whereValues.push(
@@ -659,13 +646,12 @@ export const offlinePODBookingList = asyncHandler(async (req, resp) => {
         );
         whereOperators.push('>=', '<=');
     }
-    // booking_date, booking_completed_date, request_id, name, price, order_status, driver_name
+    // , DATE_FORMAT(booking_completed_date, '%Y-%m-%d') AS booking_completed_date  
     const result = await getPaginatedData({
         tableName : RSA_OFFLINE_BOOKING_TABLE,
         columns   : `request_id, customer_name AS name, price, order_status, 
             (SELECT h.driver_name FROM ${RSA_OFFLINE_HISTORY_TABLE} AS h WHERE h.order_id = ${RSA_OFFLINE_BOOKING_TABLE}.request_id ORDER BY h.id DESC LIMIT 1) AS driver_name,
-            DATE_FORMAT(booking_date, '%Y-%m-%d') AS booking_date,
-            DATE_FORMAT(booking_completed_date, '%Y-%m-%d') AS booking_completed_date  
+            DATE_FORMAT(booking_date, '%Y-%m-%d') AS booking_date
         `,
         liveSearchFields : ['request_id', 'customer_name', 'mobile_no'],
         liveSearchTexts  : [search_text, search_text, search_text],
@@ -741,7 +727,7 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
         price, vehicle_make, vehicle_model, battery_level, jump_start_required, payment_status, mode_of_payment,
         transaction_id, booking_status, lead_status = null, driver_name = null, booking_completed_by = null,
         driver_id = null, rsa_id = null,
-        booking_date = null, booking_completed_date = null, cancellation_remarks = null, is_booking_completed,
+        booking_date = null, booking_completed_date = null, booking_completed_time =null, cancellation_remarks = null, is_booking_completed,
         reason_for_non_conversion = null, lead_remarks = null, podId = null,
         van_id = null, vanId = null, pod_id = null, package_id=null
     } = mergeParam(req);
@@ -943,13 +929,13 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
                 'order_status', 'payment_status', 'mode_of_payment', 'rsa_id', 'transaction_id', 'proof_of_transaction',
                 'service_terms_condition',
                 'booking_date', 'booking_completed_date', 'cancellation_remarks', 'cancelled_by',
-                'reason_for_non_conversion', 'lead_remarks', 'package_data'
+                'reason_for_non_conversion', 'lead_remarks', 'package_data', 'booking_completed_time'
             ], [
                 temporaryRequestId, rider_id, bookingCompleted, savedCustomerName, savedMobileNo, savedEmail, savedCountryCode, location_link || null, toNullableText(address),
                 savedEmirates, bookingPrice, jumpStart, batteryLevel, vehicleData, bookingPrice,
                 orderStatus, payment_status || 'Pending', modeOfPayment, driverInfo.rsa_id, transaction_id || null, proofOfTransaction, serviceTermsCondition,
                 bookingDate, completedDate, cancellationRemarks, cancelledBy,
-                savedNonConversionReason, savedLeadRemarks, packageData
+                savedNonConversionReason, savedLeadRemarks, packageData, booking_completed_time
             ],
             savedVanId,
             savedVanData,
@@ -1025,7 +1011,7 @@ export const editOfflinePODBooking = asyncHandler(async (req, resp) => {
         price, vehicle_make, vehicle_model, battery_level, jump_start_required, payment_status, mode_of_payment,
         transaction_id, booking_status, lead_status = null, driver_name = null, booking_completed_by = null,
         driver_id = null, rsa_id = null,
-        booking_date = null, booking_completed_date = null, cancellation_remarks = null, is_booking_completed,
+        booking_date = null, booking_completed_date = null, booking_completed_time =null, cancellation_remarks = null, is_booking_completed,
         reason_for_non_conversion = null, lead_remarks = null, podId=null,
         van_id = null, vanId = null, pod_id = null,
     } = mergeParam(req);
@@ -1287,6 +1273,7 @@ export const editOfflinePODBooking = asyncHandler(async (req, resp) => {
             lead_remarks              : savedLeadRemarks,
             van_id                    : savedVanId,
             van_data                  : savedVanData,
+            booking_completed_time
         }, request_id, connection);
 
         if (update.affectedRows === 0) {

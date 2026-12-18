@@ -12,7 +12,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
-const app  = express();
+const app = express();
 app.set('trust proxy', true);
 const PORT = process.env.PORT || 3333;
 

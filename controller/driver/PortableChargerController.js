@@ -297,8 +297,17 @@ const reachedLocation = async (req, resp) => {
     }
 };
 
+
+const loadBookingVanId = async (booking_id) => {
+     
+    const row = await queryDB(
+        `SELECT pod_id FROM portable_charger_booking WHERE booking_id = ? LIMIT 1`, [ booking_id ]
+    );
+    return String(row?.pod_id ?? '').trim() || null;
+     
+};
 const chargingStart = async (req, resp) => {
-    const { booking_id, rsa_id, latitude, longitude, pod_id='', guideline='', remark='' } = mergeParam(req);
+    const { booking_id, rsa_id, latitude, longitude, guideline='', remark='' } = mergeParam(req);
 
     if (!req.files || !req.files['image']) return resp.status(405).json({ message: ["Vehicle Image is required"], status: 0, code: 405, error: true });
 
@@ -314,6 +323,14 @@ const chargingStart = async (req, resp) => {
     if (!checkOrder) {
         return resp.json({ message: [`Sorry no booking found with this booking id ${booking_id}`], status: 0, code: 404 });
     }
+    const pod_id = await loadBookingVanId(booking_id);
+    if (!pod_id) {
+        return resp.json({
+            message : ['No van assigned to this booking. Please ask admin to assign driver and van.'],
+            status  : 0,
+            code    : 422,
+        });
+    }
     const ordHistoryCount = await queryDB(
         `SELECT 
             COUNT(*) as count,
@@ -325,6 +342,7 @@ const chargingStart = async (req, resp) => {
         return resp.json({ message : ['Please complete previous stage first!'], status: 0, code: 200 });
 
     } else if (ordHistoryCount.count === 0) {
+        
         const podBatteryData = await getPodBatteryData(pod_id);
         const podData        = podBatteryData.data.length > 0 ? JSON.stringify(podBatteryData.data) : null;
         const sumOfLevel     = podBatteryData.sum ?  podBatteryData.sum : '';
@@ -552,11 +570,8 @@ const getPodBatteryData = async (pod_id) => {
         const [chargerDetails] = await db.execute(`
             SELECT 
                 battery_id, capacity, rssi, cells, temp1, temp2, temp3, current, voltage, percentage, charge_cycle, latitude, longitude, cells 
-            FROM 
-                pod_device_battery 
-            WHERE 
-                pod_id = ?`, 
-            [pod_id]
+            FROM pod_device_battery 
+            WHERE pod_id = ?`, [ pod_id ]
         );
         const sum = chargerDetails.map( obj  => (obj.percentage || 0).toFixed(2) ) ;
         const returnObj = {
@@ -566,11 +581,7 @@ const getPodBatteryData = async (pod_id) => {
         return returnObj;
     } catch (error) {
     
-        const returnObj = {
-            sum  : '',
-            data : [],
-        };
-        return returnObj ;
+        return { sum  : '', data : [] } ;
     }
 }
 

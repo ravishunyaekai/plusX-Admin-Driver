@@ -23,10 +23,10 @@ export const podDeviceList = async (req, resp) => {
             limit            : 10,
             liveSearchFields : ['pod_id', 'pod_name'],
             liveSearchTexts  : [search_text, search_text],
-            whereField       : 'status',
-            whereValue       : 1
+            whereField       : ['status'],
+            whereValue       : [1],
+            whereOperator    : ['=']
         });
-
         return resp.json({
             status     : 1,
             code       : 200,
@@ -44,32 +44,23 @@ export const podDeviceList = async (req, resp) => {
 export const podDeviceDetails = async (req, resp) => {
     try {
         const { pod_id, } = req.body;
-
-        const { isValid, errors } = validateFields(req.body, {
-            pod_id : ["required"]
-        });
-
+        
+        const { isValid, errors } = validateFields(req.body, { pod_id : ["required"] });
         if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
         const [chargerDetails] = await db.execute(`
             SELECT 
                 pod_id, pod_name, device_id, design_model, inverter, charger, ${formatDateInQuery(['date_of_manufacturing'])}, status, ${formatDateTimeInQuery(['created_at'])}, temp1, temp2
-            FROM 
-                pod_devices 
-            WHERE 
-                pod_id = ?`, 
-            [pod_id]
+            FROM pod_devices 
+            WHERE pod_id = ? AND status = ?`, 
+            [ pod_id, 1 ]
         );
         const [batteryData] = await db.execute(`
             SELECT 
                 id, battery_id as batteryId, capacity, cells, temp1, temp2, temp3, current, voltage, percentage, charge_cycle, ${formatDateTimeInQuery(['updated_at'])}
-            FROM 
-                pod_device_battery 
-            WHERE 
-                pod_id = ?`, 
-            [pod_id]
+            FROM pod_device_battery 
+            WHERE pod_id = ?`,  [ pod_id ]
         );
-
         return resp.json({
             status  : 1,
             code    : 200,

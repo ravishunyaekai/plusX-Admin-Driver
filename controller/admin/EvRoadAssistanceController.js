@@ -64,21 +64,12 @@ const buildOfflineInvoiceId = (rowId) => `RAINV-${String(rowId).padStart(2, '0')
 
 // Sends the app-download WhatsApp once per mobile for Completed bookings of new riders only.
 const sendOfflineBookingWhatsApp = async ({
-    isCompleted,
-    isNewRider,
-    request_id,
-    customer_name,
-    country_code,
-    mobile_no,
-    rider_id,
-    logPrefix,
+    isCompleted, isNewRider, request_id, customer_name, country_code, mobile_no, rider_id, logPrefix,
 }) => {
-    let whatsapp_status = 'not_applicable';
+    let whatsapp_status      = 'not_applicable';
     let whatsapp_campaign_id = null;
 
-    if (!isCompleted || !isNewRider) {
-        return { whatsapp_status, whatsapp_campaign_id };
-    }
+    if (!isCompleted || !isNewRider) return { whatsapp_status, whatsapp_campaign_id };
 
     try {
         const whatsappResult = await sendAppDownloadWhatsAppOnceByMobile({
@@ -90,18 +81,12 @@ const sendOfflineBookingWhatsApp = async ({
             mobile         : mobile_no,
             campaignName   : `RSA_Offline_${request_id}`,
         });
-        whatsapp_status = whatsappResult.status;
+        whatsapp_status      = whatsappResult.status;
         whatsapp_campaign_id = whatsappResult?.campaignId ?? null;
+
     } catch (whatsappError) {
         whatsapp_status = 'failed';
-        console.error(`[${logPrefix}] WhatsApp message failed:`, {
-            request_id,
-            rider_id,
-            isNewRider,
-            error: whatsappError.response?.data || whatsappError.message,
-        });
     }
-
     return { whatsapp_status, whatsapp_campaign_id };
 };
 
@@ -133,7 +118,6 @@ const resolveOfflineVanId = (podId) => {
         const fromObject = podId.value ?? podId.pod_id ?? podId.podId ?? podId.van_id ?? podId.id;
         return toNullableText(fromObject);
     }
-
     const asText = toNullableText(podId);
     if (!asText) return null;
     if (asText === '[object Object]') return null;
@@ -148,7 +132,6 @@ const resolveOfflineVanId = (podId) => {
             // not JSON — use plain text as van id
         }
     }
-
     return asText;
 };
 
@@ -1983,14 +1966,12 @@ export const evRoadAssistanceVanList = asyncHandler(async (req, resp) => {
             if (!/Unknown column 'van_id'/.test(error.message || '')) throw error;
         }
     }
-
     const [data] = await db.execute(`
         SELECT pod_id AS value, pod_id AS label, pod_name, design_model
         FROM roadside_vans
         WHERE status = 1
         ORDER BY CAST(SUBSTRING(pod_name, LOCATE(' ', pod_name) + 1) AS UNSIGNED)
     `);
-
     return resp.json({
         status          : 1,
         code            : 200,

@@ -22,10 +22,7 @@ export function addTaskQ(fn) {
 
 export const chargerBookingList = async (req, resp) => {
     try {
-        const { page_no, booking_id, name, contact, status, start_date, end_date, search_text = '', scheduleFilters, areaSelected, rowSelected } = req.body;
-
-        const { isValid, errors } = validateFields(req.body, { page_no : ["required"] });
-        if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
+        const { page_no=1, status='', start_date='', end_date='', search_text = '', scheduleFilters, rowSelected=10 } = req.body; //areaSelected,
 
         const combinedBookings = `(
             SELECT
@@ -33,7 +30,7 @@ export const chargerBookingList = async (req, resp) => {
                 DATE_FORMAT( CONVERT_TZ(pcb.slot_date, 'UTC', 'Asia/Dubai'), '%Y-%m-%d' ) AS slot_date,
                 CONCAT(pcb.slot_date, ' ', pcb.slot_time) AS slot_time,
                 DATE_FORMAT( CONVERT_TZ(pcb.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, pcb.area,
-                JSON_UNQUOTE( JSON_EXTRACT(pcb.package_data, '$.package_id') ) AS package_id
+                JSON_UNQUOTE( JSON_EXTRACT(pcb.package_data, '$.package_id') ) AS package_id, pod_id
 
             FROM portable_charger_booking pcb
             LEFT JOIN rsa r ON r.rsa_id = pcb.rsa_id
@@ -47,10 +44,12 @@ export const chargerBookingList = async (req, resp) => {
                 NULL AS address_alert,
                 NULL AS rescheduled_booking,
                 r.rsa_name,
-                DATE_FORMAT( CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d' ) AS slot_date,
-                DATE_FORMAT( CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS slot_time,
-                DATE_FORMAT( CONVERT_TZ(b.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, b.emirates AS area,
-                JSON_UNQUOTE( JSON_EXTRACT(b.package_data, '$.package_id') ) AS package_id
+                b.booking_date AS slot_date,
+                CONCAT(b.booking_date, ' ', b.booking_completed_time) AS slot_time,
+                
+                DATE_FORMAT( CONVERT_TZ(b.booking_date, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, b.emirates AS area,
+                JSON_UNQUOTE( JSON_EXTRACT(b.package_data, '$.package_id') ) AS package_id,
+                JSON_UNQUOTE( JSON_EXTRACT(b.van_data, '$.pod_id') ) AS pod_id
             FROM ${OFFLINE_BOOKING_TABLE} b
             LEFT JOIN rsa r ON r.rsa_id = b.rsa_id
             WHERE b.order_status = 'PU'
@@ -58,28 +57,46 @@ export const chargerBookingList = async (req, resp) => {
 
         const params = {
             tableName : combinedBookings,
-            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, rsa_name, slot_time, slot_date, created_at, area, package_id`,
+            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, rsa_name, slot_time, slot_date, created_at, area, package_id, pod_id`,
             sortColumn : 'slot_date DESC, slot_time ASC',
             sortOrder  : '',
             page_no,
-            limit            : rowSelected || 10,
+            limit            : rowSelected,
             liveSearchFields : ['booking_id', 'user_name' ],
             liveSearchTexts  : [search_text, search_text ],
             whereField       : ['status'],
             whereValue       : ['PNR'],
             whereOperator    : ["!="]
         };
+        if (start_date && end_date) {
 
+            //optimized code
+            const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours").format("YYYY-MM-DD HH:mm:ss");
+            const end = moment(end_date, "YYYY-MM-DD").format("YYYY-MM-DD") + " 19:59:59";
+
+            params.whereField.push('created_at', 'created_at');
+            params.whereValue.push(start, end);
+            params.whereOperator.push('>=', '<=');
+        }
+        if (scheduleFilters.start_date && scheduleFilters.end_date) {
+            
+            const schStart = moment(scheduleFilters.start_date).format("YYYY-MM-DD");
+            const schEnd = moment(scheduleFilters.end_date, "YYYY-MM-DD").format("YYYY-MM-DD");
+            
+            params.whereField.push('slot_date', 'slot_date');
+            params.whereValue.push(schStart, schEnd);
+            params.whereOperator.push('>=', '<=');
+        }
         if(status) {
             params.whereField.push('status');
             params.whereValue.push(status);
             params.whereOperator.push('=');
         }
-        if(areaSelected) {
-            params.whereField.push('area');
-            params.whereValue.push(areaSelected);
-            params.whereOperator.push('=');
-        }
+        // if(areaSelected) {
+        //     params.whereField.push('area');
+        //     params.whereValue.push(areaSelected);
+        //     params.whereOperator.push('=');
+        // }
         const result = await getPaginatedData(params);
 
         return resp.json({
@@ -102,7 +119,7 @@ export const chargerBookingDetails = async (req, resp) => {
 
         if (!booking_id) return resp.json({ status : 0, code : 400, message : ['Booking ID is required.'] });
         
-        // 1. Fetch booking details with JOINs instead of multiple subqueries
+        // 1. Fetch booking details with JOINs instead of multiple subqueries pod_id pod_name
         const bookingResult = await queryDB(`
             SELECT
                 pcb.booking_id, pcb.rider_id, ${formatDateTimeInQuery(['pcb.created_at'])},
@@ -120,7 +137,7 @@ export const chargerBookingDetails = async (req, resp) => {
                     )
                     ELSE pcb.vehicle_data
                 END AS vehicle_data,
-                pd.pod_name,
+                pd.pod_name, pcb.pod_id,
                 (
                     SELECT COUNT(*)
                     FROM portable_charger_booking AS pcb2
@@ -604,7 +621,7 @@ export const assignBooking = async (req, resp) => {
         await insertRecord('portable_charger_booking_assign', 
             ['order_id', 'rsa_id', 'rider_id', 'slot_date_time', 'status'], [booking_id, rsa_id, booking_data.rider_id, slotDateTime, 0]
         );
-        addTaskQ(async () => {  
+        addTaskQ(async () => {
 
             await db.execute(`DELETE FROM portable_charger_booking_assign WHERE order_id = ? AND rsa_id = ?`, [booking_id, booking_data.rsa_id]);
             await updateRecord('portable_charger_booking', {rsa_id: rsa_id}, ['booking_id'], [booking_id]);
@@ -1219,3 +1236,51 @@ export const deletePackage = async (req, resp) => {
         });
     }
 };
+
+// Assign Van / POD
+export const chargingAssignVan = asyncHandler(async (req, resp) => {
+    const params = mergeParam(req);
+    const { booking_id, pod_id } = params;
+    const { isValid, errors } = validateFields(params, { booking_id: ['required'], pod_id: ['required'] });
+    if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
+
+    const vanRow = await queryDB( `
+        SELECT pod_id FROM pod_devices WHERE pod_id = ? AND status = 1 LIMIT 1`, [pod_id]
+    );
+    if (!vanRow) {
+        return resp.json({ status: 0, code: 422, message: ['Invalid or inactive van selected.'] });
+    }
+    const booking = await queryDB(
+        `SELECT booking_id, status, rsa_id FROM portable_charger_booking WHERE booking_id = ? LIMIT 1`,
+        [ booking_id ]
+    );
+    if (!booking) {
+        return resp.json({
+            status  : 0, code : 404,
+            message : [`Sorry no booking found with this booking id ${booking_id}`],
+        });
+    }
+    if (booking.status !== 'CNF' && booking.status !== 'A') {
+        return resp.json({ status: 0, code: 422, message: ['Cannot assign van to this booking.'] });
+    }
+    const assignedRsaId = String(booking.rsa_id ?? '').trim();
+    if (!assignedRsaId) {
+        return resp.json({ 
+            status : 0, code : 422, message : ['Assign a driver to this booking before assigning a van.'],
+        });
+    }
+    const driverAssign = await queryDB(
+        `SELECT 1 AS ok FROM portable_charger_booking_assign WHERE order_id = ? AND rsa_id = ? LIMIT 1`,
+        [booking_id, assignedRsaId]
+    );
+    if (!driverAssign) {
+        return resp.json({
+            status  : 0,
+            code    : 422,
+            message : ['No driver assignment found for this booking. Assign a driver first.'],
+        });
+    }
+    await updateRecord('portable_charger_booking', { pod_id }, ['booking_id'], [booking_id] );
+
+    return resp.json({ status : 1, code : 200, message : ['Van assigned successfully!'] });
+});

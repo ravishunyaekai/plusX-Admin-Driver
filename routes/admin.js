@@ -6,7 +6,7 @@ import { login, logout, forgotPassword, updatePassword } from "../controller/adm
 
 import { getDashboardData, riderList, riderDetails, deleteRider, notificationList, locationList, areaList, deletedRiderList, bookingAreaList, topRatedAreaList, riderBookingLists, vehicleBrandList, bikeVehicleBrandList } from "../controller/admin/AdminController.js";
 
-import { chargerBookingList, chargerBookingDetails, assignBooking, invoiceList, invoiceDetails, slotList, addSlot, editSlot, deleteSlot, slotDetails, adminCancelPCBooking, customerChargerBookingList, failedChargerBookingList, failedchargerBookingDetails, AddChargingPackage, UpdateChargingPackage, ChargingPackageList, ChargingPackageDetails, deletePackage
+import { chargerBookingList, chargerBookingDetails, assignBooking, invoiceList, invoiceDetails, slotList, addSlot, editSlot, deleteSlot, slotDetails, adminCancelPCBooking, customerChargerBookingList, failedChargerBookingList, failedchargerBookingDetails, AddChargingPackage, UpdateChargingPackage, ChargingPackageList, ChargingPackageDetails, deletePackage, chargingAssignVan
 } from "../controller/admin/PortableChargerController.js";
 
 import { handleFileUpload } from "../fileUpload.js";
@@ -112,6 +112,8 @@ const adminRoutes = [
     { method: 'post',   path: '/charging-package-list',           handler: ChargingPackageList },
     { method: 'post',   path: '/charging-package-details',        handler: ChargingPackageDetails },
     { method: 'post',   path: '/delete-charging-package',         handler: deletePackage },
+    { method: 'post',   path: '/charger-booking-assign-van',      handler: chargingAssignVan },
+    
     // Home Charging POD Offline Leads
     { method: 'post',  path: '/portable-charging-offline-booking-list',    handler: offlinePODBookingList },
     { method: 'post',  path: '/portable-charging-add-offline-booking',     handler: addOfflinePODBooking },
@@ -166,22 +168,22 @@ const adminRoutes = [
     { method: 'post',  path: '/rsa-location-list', handler: driverLocationList },
 
     /* EV Road Assistance */
-    { method: 'post', path: '/ev-road-assistance-booking-list',    handler: evRoadAssistanceBooking },
-    { method: 'post', path: '/ev-road-assistance-booking-details', handler: bookingData },
-    { method: 'post', path: '/ev-road-assistance-add-offline-booking', handler: addOfflineRSABooking },
-    { method: 'post', path: '/ev-road-assistance-edit-offline-booking', handler: editOfflineRSABooking },
-    { method: 'post', path: '/ev-road-assistance-offline-booking-list', handler: offlineRSABookingList },
+    { method: 'post', path: '/ev-road-assistance-booking-list',            handler: evRoadAssistanceBooking },
+    { method: 'post', path: '/ev-road-assistance-booking-details',         handler: bookingData },
+    { method: 'post', path: '/ev-road-assistance-add-offline-booking',     handler: addOfflineRSABooking },
+    { method: 'post', path: '/ev-road-assistance-edit-offline-booking',    handler: editOfflineRSABooking },
+    { method: 'post', path: '/ev-road-assistance-offline-booking-list',    handler: offlineRSABookingList },
     { method: 'post', path: '/ev-road-assistance-offline-booking-details', handler: offlineRSABookingData },
-    { method: 'post', path: '/ev-road-assistance-offline-rider-lookup', handler: offlineRSARiderLookup },
-    { method: 'post',  path: '/ev-road-assistance-offline-vehicle-list', handler: vehicleBrandList },
-    { method: 'post', path: '/ev-road-assistance-cancel-booking',  handler: evRoadAssistanceCancelBooking },
-    { method: 'post', path: '/ev-road-assistance-invoice-list',    handler: evRoadAssistanceInvoice },
-    { method: 'post', path: '/ev-road-assistance-invoice-data',    handler: invoiceData },
-    { method: 'post', path: '/ev-road-assistance-assign',          handler: rsaAssignBooking },
-    { method: 'post', path: '/ev-road-assistance-assign-van',    handler: evRoadAssistanceAssignVan },
-    { method: 'post', path: '/ev-road-assistance-van-list',      handler: evRoadAssistanceVanList },
-    { method: 'post', path: '/failed-road-assistance-list',        handler: failedRSABookingList },
-    { method: 'post', path: '/failed-road-assistance-details',     handler: failedRSABookingDetails },
+    { method: 'post', path: '/ev-road-assistance-offline-rider-lookup',    handler: offlineRSARiderLookup },
+    { method: 'post', path: '/ev-road-assistance-offline-vehicle-list',    handler: vehicleBrandList },
+    { method: 'post', path: '/ev-road-assistance-cancel-booking',      handler: evRoadAssistanceCancelBooking },
+    { method: 'post', path: '/ev-road-assistance-invoice-list',        handler: evRoadAssistanceInvoice },
+    { method: 'post', path: '/ev-road-assistance-invoice-data',        handler: invoiceData },
+    { method: 'post', path: '/ev-road-assistance-assign',              handler: rsaAssignBooking },
+    { method: 'post', path: '/ev-road-assistance-assign-van',          handler: evRoadAssistanceAssignVan },
+    { method: 'post', path: '/ev-road-assistance-van-list',            handler: evRoadAssistanceVanList },
+    { method: 'post', path: '/failed-road-assistance-list',            handler: failedRSABookingList },
+    { method: 'post', path: '/failed-road-assistance-details',         handler: failedRSABookingDetails },
 
     { method: 'post',   path: '/road-assistance-slot-list',        handler: rsaSlotList },
     { method: 'post',   path: '/road-assistance-slot-details',     handler: rsaSlotDetails },
@@ -352,39 +354,63 @@ const adminRoutes = [
     { method: 'post',  path: '/rsa-van-delete',     handler: deleteRSAVan },
     { method: 'post',  path: '/all-rsa-van-list',   handler: AllVanList },
 
-    
 ]; 
 // Define your upload rules in a config map
 const uploadRules = {
-     
     '/rsa-add'    : { folder: 'rsa_images', fields: ['profile_image'], maxCount: 1 },
     '/rsa-update' : { folder: 'rsa_images', fields: ['profile_image'], maxCount: 1 },
-     
-    '/public-charger-add-station'  : { folder: 'charging-station-images', fields: ['cover_image', 'shop_gallery'], maxCount: 5 },
-    '/public-charger-edit-station' : { folder: 'charging-station-images', fields: ['cover_image', 'shop_gallery'], maxCount: 5 },
+    '/public-charger-add-station'  : { 
+        folder: 'charging-station-images', fields: ['cover_image', 'shop_gallery'], maxCount: 5 
+    },
+    '/public-charger-edit-station' : { 
+        folder: 'charging-station-images', fields: ['cover_image', 'shop_gallery'], maxCount: 5 
+    },
+    '/add-offer'      : { folder: 'offer',            fields: ['offer_image'],   maxCount: 1 },
+    '/edit-offer'     : { folder: 'offer',            fields: ['offer_image'],   maxCount: 1 },
+    '/add-pod-brand'  : { folder: 'pod-brand-images', fields: ['brand_image'],   maxCount: 1 },
+    '/edit-pod-brand' : { folder: 'pod-brand-images', fields: ['brand_image'],   maxCount: 1 },
 
-    '/add-offer'          : { folder: 'offer',              fields: ['offer_image'],   maxCount: 1 },
-    '/edit-offer'         : { folder: 'offer',              fields: ['offer_image'],   maxCount: 1 },
-     
-    '/add-pod-brand'      : { folder: 'pod-brand-images', fields: ['brand_image'],   maxCount: 1 },
-    '/edit-pod-brand'     : { folder: 'pod-brand-images', fields: ['brand_image'],   maxCount: 1 },
-
-    '/ev-charger-add' : { folder: 'charger-installation', fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2},
-    '/ev-charger-edit': { folder: 'charger-installation', fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2},
-
-    '/ev-accessories-add' : { folder: 'charger-installation', fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2},
-    '/ev-accessories-edit': { folder: 'charger-installation', fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2},
-
-    '/ev-road-assistance-add-offline-booking'  : { folder: 'rsa-offline-proof', fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 },
-    '/ev-road-assistance-edit-offline-booking' : { folder: 'rsa-offline-proof', fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 },
-
-    '/add-purchase-history' : { folder: 'charger-installation', fields: ['purchase_invoice_pdf', 'installation_invoice_pdf', 'completion_certificate_pdf'], maxCount: 3},
-    '/purchase-history-edit' : { folder: 'charger-installation', fields: ['purchase_invoice_pdf', 'installation_invoice_pdf', 'completion_certificate_pdf'], maxCount: 3},
-
-    '/charger-installation-inquiry-add'  : { folder: 'charger-installation-inquiry', fields: ['completion_certificate', 'charger_purchase_invoice'], maxCount: 2 },
-    '/charger-installation-inquiry-edit' : { folder: 'charger-installation-inquiry', fields: ['completion_certificate', 'charger_purchase_invoice'], maxCount: 2 },
-    '/charge-share-accept'  : { folder: 'charge-share-images', fields: ['charger_image'], maxCount: 1 },
-
+    '/ev-charger-add' : { 
+        folder: 'charger-installation', 
+        fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2
+    },
+    '/ev-charger-edit': { 
+        folder: 'charger-installation', 
+        fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2
+    },
+    '/ev-accessories-add' : { 
+        folder: 'charger-installation', 
+        fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2
+    },
+    '/ev-accessories-edit': { 
+        folder: 'charger-installation', 
+        fields: ['charger_image', 'specification_pdf', 'charger_gallery'], maxCount: 2
+    },
+    '/ev-road-assistance-add-offline-booking'  : { 
+        folder: 'rsa-offline-proof', 
+        fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 
+    },
+    '/ev-road-assistance-edit-offline-booking' : { 
+        folder: 'rsa-offline-proof', 
+        fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 
+    },
+    '/add-purchase-history' : { 
+        folder: 'charger-installation', 
+        fields: ['purchase_invoice_pdf', 'installation_invoice_pdf', 'completion_certificate_pdf'], maxCount: 3
+    },
+    '/purchase-history-edit' : { 
+        folder: 'charger-installation', 
+        fields: ['purchase_invoice_pdf', 'installation_invoice_pdf', 'completion_certificate_pdf'], maxCount: 3
+    },
+    '/charger-installation-inquiry-add'  : { 
+        folder: 'charger-installation-inquiry', 
+        fields: ['completion_certificate', 'charger_purchase_invoice'], maxCount: 2 
+    },
+    '/charger-installation-inquiry-edit' : { 
+        folder: 'charger-installation-inquiry', 
+        fields: ['completion_certificate', 'charger_purchase_invoice'], maxCount: 2 
+    },
+    '/charge-share-accept' : { folder: 'charge-share-images', fields: ['charger_image'], maxCount: 1 },
     '/portable-charging-add-offline-booking'  : { 
         folder: 'pod-offline-proof', fields: ['proof_of_transaction', 'service_terms_condition'], maxCount: 1 
     },

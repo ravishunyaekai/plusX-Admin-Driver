@@ -253,6 +253,7 @@ export const ADMIN_ROUTE_TO_MODULE = {
   '/partner-customer-details': 'partner_chargers',
   '/partner-customer-add': 'partner_chargers',
   '/partner-customer-edit': 'partner_chargers',
+  '/partner-customer-rider-lookup': 'partner_chargers',
   '/partner-session-list': 'partner_chargers',
   '/partner-session-details': 'partner_chargers',
   '/partner-alert-list': 'partner_chargers',

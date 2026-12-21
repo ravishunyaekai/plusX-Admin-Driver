@@ -64,6 +64,7 @@ import {
     partnerCustomerDetail,
     partnerCustomerAdd,
     partnerCustomerEdit,
+    partnerCustomerRiderLookup,
 } from '../controller/admin/PartnerChargerCustomerController.js';
 
 import {
@@ -361,6 +362,7 @@ const adminRoutes = [
     { method: 'post', path: '/partner-customer-details', handler: partnerCustomerDetail },
     { method: 'post', path: '/partner-customer-add',     handler: partnerCustomerAdd },
     { method: 'post', path: '/partner-customer-edit',    handler: partnerCustomerEdit },
+    { method: 'post', path: '/partner-customer-rider-lookup', handler: partnerCustomerRiderLookup },
     { method: 'post', path: '/partner-session-list',    handler: partnerChargerSessionList },
     { method: 'post', path: '/partner-session-details', handler: partnerChargerSessionDetail },
     { method: 'post', path: '/partner-alert-list',      handler: partnerChargerAlertList },

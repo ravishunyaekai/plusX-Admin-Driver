@@ -5,6 +5,7 @@ import validateFields from '../../validation.js';
 import { queryDB, getPaginatedData, insertRecord, updateRecord } from '../../dbUtils.js';
 import { tryCatchErrorHandler } from '../../middleware/errorHandler.js';
 import { appendCreatedAtRangeWhere, activeStationsForDropdown } from './PartnerChargerController.js';
+import { sendAppDownloadWhatsApp } from '../../whatsappService.js';
 
 const VEHICLE_SPECIFICATION_OPTIONS = ['GCC', 'Non-GCC'];
 
@@ -174,7 +175,7 @@ const syncRiderVehicles = async (rider_id, vehicles) => {
 };
 
 const linkCustomerAppAccount = async (fields, vehicles) => {
-    if (!customerProfileReady(fields)) return { rider_id: null, vehicleIds: [] };
+    if (!customerProfileReady(fields)) return { rider_id: null, vehicleIds: [], isNewRider: false };
 
     const rider = await findOrCreateRiderForCustomer(fields);
     if (rider.emailConflict) {
@@ -188,7 +189,59 @@ const linkCustomerAppAccount = async (fields, vehicles) => {
     }
 
     const vehicleIds = await syncRiderVehicles(rider.rider_id, vehicles);
-    return { rider_id: rider.rider_id, vehicleIds };
+    return { rider_id: rider.rider_id, vehicleIds, isNewRider: Boolean(rider.isNewRider) };
+};
+
+/**
+ * WhatsApp for newly created partner-customer riders only.
+ * Requires WHATSAPP_PARTNER_CUSTOMER_TEMPLATE_ID and WHATSAPP_PARTNER_CUSTOMER_TEMPLATE_MEDIA_PATH.
+ * Never blocks customer add/edit — failures are logged and returned as status.
+ */
+const sendPartnerCustomerWhatsApp = async ({
+    isNewRider,
+    customer_id,
+    customer_name,
+    country_code,
+    mobile_number,
+    rider_id,
+    logPrefix,
+}) => {
+    let whatsapp_status = 'not_applicable';
+    let whatsapp_campaign_id = null;
+
+    if (!isNewRider) {
+        return { whatsapp_status, whatsapp_campaign_id };
+    }
+
+    const templateId = process.env.WHATSAPP_PARTNER_CUSTOMER_TEMPLATE_ID;
+    const mediaPath = process.env.WHATSAPP_PARTNER_CUSTOMER_TEMPLATE_MEDIA_PATH;
+    if (!templateId || !mediaPath) {
+        console.warn(`[${logPrefix}] WhatsApp skipped: WHATSAPP_PARTNER_CUSTOMER_TEMPLATE_ID or WHATSAPP_PARTNER_CUSTOMER_TEMPLATE_MEDIA_PATH not configured`);
+        return { whatsapp_status: 'not_configured', whatsapp_campaign_id: null };
+    }
+
+    try {
+        const whatsappResult = await sendAppDownloadWhatsApp({
+            customerName    : customer_name,
+            countryCode     : country_code || '+971',
+            mobile          : mobile_number,
+            campaignName    : `Partner_Customer_${customer_id}`,
+            templateId,
+            mediaPathEnvKey : 'WHATSAPP_PARTNER_CUSTOMER_TEMPLATE_MEDIA_PATH',
+        });
+
+        whatsapp_status = 'accepted';
+        whatsapp_campaign_id = whatsappResult?.campaignId ?? null;
+    } catch (whatsappError) {
+        whatsapp_status = 'failed';
+        console.error(`[${logPrefix}] WhatsApp message failed:`, {
+            customer_id,
+            rider_id,
+            error: whatsappError.response?.data || whatsappError.message,
+        });
+    }
+
+    return { whatsapp_status, whatsapp_campaign_id };
 };
 
 const isVehicleFullyEmpty = (vehicle) => {
@@ -656,11 +709,21 @@ export const partnerCustomerAdd = asyncHandler(async (req, resp) => {
         await syncCustomerChargers(customer_id, chargerIds);
         await syncCustomerVehicles(customer_id, vehicleCheck.vehicles, appAccount.vehicleIds);
 
+        const { whatsapp_status, whatsapp_campaign_id } = await sendPartnerCustomerWhatsApp({
+            isNewRider    : appAccount.isNewRider,
+            customer_id,
+            customer_name : fields.customer_name,
+            country_code  : fields.country_code,
+            mobile_number : fields.mobile_number,
+            rider_id      : appAccount.rider_id,
+            logPrefix     : 'partnerCustomerAdd',
+        });
+
         return resp.json({
             status: 1,
             code: 200,
             message: ['Customer added successfully!'],
-            data: { customer_id, rider_id: appAccount.rider_id },
+            data: { customer_id, rider_id: appAccount.rider_id, whatsapp_status, whatsapp_campaign_id },
         });
     } catch (error) {
         console.error('partnerCustomerAdd:', error);
@@ -739,14 +802,202 @@ export const partnerCustomerEdit = asyncHandler(async (req, resp) => {
         await syncCustomerChargers(fields.customer_id, chargerIds);
         await syncCustomerVehicles(fields.customer_id, vehicleCheck.vehicles, appAccount.vehicleIds);
 
+        const { whatsapp_status, whatsapp_campaign_id } = await sendPartnerCustomerWhatsApp({
+            isNewRider    : appAccount.isNewRider,
+            customer_id   : fields.customer_id,
+            customer_name : fields.customer_name,
+            country_code  : fields.country_code,
+            mobile_number : fields.mobile_number,
+            rider_id      : appAccount.rider_id,
+            logPrefix     : 'partnerCustomerEdit',
+        });
+
         return resp.json({
             status: 1,
             code: 200,
             message: ['Customer updated successfully!'],
-            data: { customer_id: fields.customer_id, rider_id: appAccount.rider_id },
+            data: { customer_id: fields.customer_id, rider_id: appAccount.rider_id, whatsapp_status, whatsapp_campaign_id },
         });
     } catch (error) {
         console.error('partnerCustomerEdit:', error);
         tryCatchErrorHandler(req.originalUrl, error, resp);
     }
+});
+
+const RIDER_LOOKUP_COLUMNS =
+    `rider_id, rider_name, last_name, rider_email, country_code, rider_mobile, emirates, area,
+     vehicle_type, vehicle_make, vehicle_model, vehicle_specification, vehicle_code, vehicle_number`;
+
+const isUsableText = (value) => {
+    const text = String(value ?? '').trim();
+    if (!text) return false;
+    const lower = text.toLowerCase();
+    return lower !== 'none' && lower !== 'null' && lower !== 'select emirate';
+};
+
+const buildRiderCustomerName = (rider) => {
+    const name = [rider?.rider_name, rider?.last_name].filter((part) => isUsableText(part)).join(' ').trim();
+    return name || null;
+};
+
+const resolveLocationName = async (input) => {
+    if (!isUsableText(input)) return null;
+    const value = String(input).trim();
+    const location = await queryDB(
+        `SELECT location_name, plat_code FROM locations
+         WHERE plat_code = ? OR location_name = ? OR location_id = ?
+         LIMIT 1`,
+        [value, value, value]
+    );
+    return location?.location_name || value;
+};
+
+const formatRiderAddress = (addressRow) => {
+    if (!addressRow) return null;
+    const parts = [
+        addressRow.unit_no,
+        addressRow.building_name,
+        addressRow.street_name,
+        addressRow.area,
+        addressRow.landmark,
+        addressRow.emirate,
+    ].filter((part) => isUsableText(part)).map((part) => String(part).trim());
+    return parts.length ? parts.join(', ') : null;
+};
+
+const isRiderVehicleEmpty = (vehicle) => {
+    if (!vehicle) return true;
+    return ['vehicle_type', 'vehicle_make', 'vehicle_model', 'vehicle_specification',
+        'vehicle_code', 'vehicle_number']
+        .every((field) => !isUsableText(vehicle[field]));
+};
+
+const normalizeLookupVehicle = async (raw) => {
+    if (!raw || isRiderVehicleEmpty(raw)) return null;
+    const emiratesInput = raw.vehicle_emirates || raw.emirates;
+    const resolvedCode = await resolveVehicleEmiratesCode(emiratesInput);
+    const vehicleType = isUsableText(raw.vehicle_type) ? String(raw.vehicle_type).trim() : '';
+    return {
+        vehicle_id: raw.vehicle_id ? String(raw.vehicle_id).trim() : null,
+        vehicle_type: vehicleType,
+        vehicle_make: isUsableText(raw.vehicle_make) ? String(raw.vehicle_make).trim() : '',
+        vehicle_model: isUsableText(raw.vehicle_model) ? String(raw.vehicle_model).trim() : '',
+        vehicle_specification: isUsableText(raw.vehicle_specification) ? String(raw.vehicle_specification).trim() : '',
+        vehicle_emirates: isUsableText(resolvedCode) ? String(resolvedCode).trim() : '',
+        vehicle_code: isUsableText(raw.vehicle_code) ? String(raw.vehicle_code).trim() : '',
+        vehicle_number: isUsableText(raw.vehicle_number) ? String(raw.vehicle_number).trim() : '',
+        default_vehicle: raw.default_vehicle === 1 || raw.default_vehicle === '1' || raw.default_vehicle === true ? 1 : 0,
+    };
+};
+
+const loadRiderVehiclesForLookup = async (rider) => {
+    const [rows] = await db.execute(
+        `SELECT vehicle_id, vehicle_type, vehicle_make, vehicle_model, vehicle_specification,
+            emirates, vehicle_code, vehicle_number, default_vehicle
+         FROM riders_vehicles
+         WHERE rider_id = ?
+         ORDER BY default_vehicle DESC, id ASC`,
+        [rider.rider_id]
+    );
+
+    const vehicles = [];
+    for (const row of rows) {
+        const normalized = await normalizeLookupVehicle(row);
+        if (normalized) vehicles.push(normalized);
+    }
+    if (vehicles.length) return vehicles;
+
+    const fallback = await normalizeLookupVehicle({
+        vehicle_type: rider.vehicle_type,
+        vehicle_make: rider.vehicle_make,
+        vehicle_model: rider.vehicle_model,
+        vehicle_specification: rider.vehicle_specification,
+        emirates: rider.emirates,
+        vehicle_code: rider.vehicle_code,
+        vehicle_number: rider.vehicle_number,
+        default_vehicle: 1,
+    });
+    return fallback ? [fallback] : [];
+};
+
+const findRiderByMobileOrEmail = async (mobile, customerEmail) => {
+    if (mobile) {
+        const byMobile = await queryDB(
+            `SELECT ${RIDER_LOOKUP_COLUMNS} FROM riders WHERE rider_mobile = ? LIMIT 1`,
+            [mobile]
+        );
+        if (byMobile?.rider_id) return byMobile;
+    }
+    if (customerEmail) {
+        return queryDB(
+            `SELECT ${RIDER_LOOKUP_COLUMNS} FROM riders WHERE LOWER(rider_email) = LOWER(?) LIMIT 1`,
+            [customerEmail]
+        );
+    }
+    return null;
+};
+
+/**
+ * Lookup an existing app rider by mobile and/or email so Add Customer can autofill
+ * profile details and vehicles from the rider tables.
+ */
+export const partnerCustomerRiderLookup = asyncHandler(async (req, resp) => {
+    const body = mergeParam(req);
+    const mobile = String(body.mobile_number ?? body.mobile_no ?? '').replace(/\D/g, '').trim();
+    const customerEmail = String(body.customer_email ?? body.email_id ?? body.rider_email ?? '').trim();
+
+    if (!mobile && !customerEmail) {
+        return resp.json({ status: 0, code: 422, message: ['mobile_number or customer_email is required.'] });
+    }
+    if (customerEmail) {
+        const { isValid, errors } = validateFields(
+            { customer_email: customerEmail },
+            { customer_email: ['email'] }
+        );
+        if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
+    }
+
+    const rider = await findRiderByMobileOrEmail(mobile, customerEmail);
+    if (!rider?.rider_id) {
+        return resp.json({
+            status: 1,
+            code: 200,
+            message: ['Rider not found.'],
+            found: 0,
+            data: null,
+        });
+    }
+
+    const [addressRows] = await db.execute(
+        `SELECT emirate, area, building_name, unit_no, street_name, landmark, default_add
+         FROM rider_address
+         WHERE rider_id = ?
+         ORDER BY default_add DESC, id DESC
+         LIMIT 1`,
+        [rider.rider_id]
+    );
+    const addressRow = addressRows[0] || null;
+    const emirates = await resolveLocationName(rider.emirates)
+        || await resolveLocationName(addressRow?.emirate)
+        || null;
+    const address = formatRiderAddress(addressRow)
+        || (isUsableText(rider.area) ? String(rider.area).trim() : null);
+
+    return resp.json({
+        status: 1,
+        code: 200,
+        message: ['Rider found.'],
+        found: 1,
+        data: {
+            rider_id: rider.rider_id,
+            customer_name: buildRiderCustomerName(rider),
+            country_code: rider.country_code || '+971',
+            mobile_number: rider.rider_mobile || null,
+            email: rider.rider_email || null,
+            customer_email: rider.rider_email || null,
+            emirates,
+            address,
+            vehicles: await loadRiderVehiclesForLookup(rider),
+        },
+    });
 });

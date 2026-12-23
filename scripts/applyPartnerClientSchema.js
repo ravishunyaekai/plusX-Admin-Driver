@@ -86,6 +86,8 @@ const run = async () => {
 
     await addColumn('partner_chargers', 'overstay_charge_per_min', 'DECIMAL(10, 4) NULL DEFAULT NULL');
     await addColumn('partner_chargers', 'overstay_starts_in', 'DECIMAL(10, 2) NULL DEFAULT NULL');
+    await addColumn('partner_chargers', 'time_limit', "DECIMAL(10, 2) NULL DEFAULT NULL COMMENT 'Free charger session time limit in minutes; charging stops when reached'");
+    await addColumn('partner_chargers', 'kw_limit', "DECIMAL(10, 3) NULL DEFAULT NULL COMMENT 'Free charger session energy limit in kWh; charging stops when reached'");
     await addColumn('partner_chargers', 'iot_type', 'VARCHAR(40) NULL DEFAULT NULL');
     await addColumn('partner_chargers', 'iot_device_id', 'VARCHAR(100) NULL DEFAULT NULL');
     await addColumn('partner_chargers', 'iot_installation_date', 'DATE NULL DEFAULT NULL');

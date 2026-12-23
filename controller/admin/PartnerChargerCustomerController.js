@@ -348,6 +348,10 @@ const parseCustomerBody = (body) => ({
         ?? body.alloted_time ?? body.allocatedTimeMinutes,
     kwh_allocation_per_month: body.kwh_allocation_per_month ?? body.kwh_allocation_month
         ?? body.kwh_allocated ?? body.kwhAllocationPerMonth,
+    session_time_limit: body.session_time_limit ?? body.sessionTimeLimit
+        ?? body.per_session_time_limit,
+    session_kwh_limit: body.session_kwh_limit ?? body.sessionkwhLimit
+        ?? body.session_kwhLimit ?? body.per_session_kwh_limit,
     // extra_charge_per_min_aed: body.extra_charge_per_min_aed ?? body.extra_charge_per_min
     //     ?? body.extra_charge ?? body.extraChargePerMinAed,
 });
@@ -366,8 +370,15 @@ const validateCustomerForm = (fields, { isEdit = false } = {}) => {
         ['monthly_session_allocation', 'Monthly Session Allocation'],
         ['allocated_time_minutes', 'Allocated Time In Minute'],
         ['kwh_allocation_per_month', 'kWh Allocation/Month'],
+        ['session_time_limit', 'Per Session Time Limit'],
+        ['session_kwh_limit', 'Per Session KWh Limit'],
         // ['extra_charge_per_min_aed', 'Extra Charge/Min Over Allocated Time'],
     ];
+    const integerFields = new Set([
+        'monthly_session_allocation',
+        'allocated_time_minutes',
+        'session_time_limit',
+    ]);
     const parsed = {};
     for (const [key, label] of numericFields) {
         if (fields[key] === undefined || fields[key] === null || String(fields[key]).trim() === '') {
@@ -377,9 +388,7 @@ const validateCustomerForm = (fields, { isEdit = false } = {}) => {
             if (!Number.isFinite(num) || num < 0) {
                 errors.push(`${label} is invalid.`);
             } else {
-                parsed[key] = key === 'monthly_session_allocation' || key === 'allocated_time_minutes'
-                    ? Math.trunc(num)
-                    : num;
+                parsed[key] = integerFields.has(key) ? Math.trunc(num) : num;
             }
         }
     }
@@ -489,7 +498,15 @@ async function loadCustomerVehicles(customer_id) {
 const CUSTOMER_LIST_COLUMNS = `
     c.customer_id, c.customer_name, c.country_code, c.mobile_number, c.email, c.emirates,
     c.station_id, ps.station_name, c.monthly_session_allocation, c.allocated_time_minutes,
-    c.kwh_allocation_per_month, c.extra_charge_per_min_aed, ${formatDateTimeInQuery(['c.created_at'])}
+    c.kwh_allocation_per_month, c.session_time_limit, c.session_kwh_limit,
+    c.extra_charge_per_min_aed, ${formatDateTimeInQuery(['c.created_at'])},
+    (
+        SELECT v.vehicle_make
+        FROM ${VEHICLE_TABLE} AS v
+        WHERE v.customer_id = c.customer_id AND v.status = 1
+        ORDER BY v.default_vehicle DESC, v.id ASC
+        LIMIT 1
+    ) AS vehicle_make
 `;
 
 export const partnerCustomerFormData = asyncHandler(async (req, resp) => {
@@ -511,7 +528,8 @@ export const partnerCustomerFormData = asyncHandler(async (req, resp) => {
         const customer = await queryDB(
             `SELECT c.customer_id, c.customer_name, c.country_code, c.mobile_number, c.email, c.emirates,
                 c.address, c.station_id, c.monthly_session_allocation, c.allocated_time_minutes,
-                c.kwh_allocation_per_month, c.extra_charge_per_min_aed
+                c.kwh_allocation_per_month, c.session_time_limit, c.session_kwh_limit,
+                c.extra_charge_per_min_aed
              FROM ${CUSTOMER_TABLE} AS c WHERE c.customer_id = ? AND c.status = 1`,
             [customer_id]
         );
@@ -611,7 +629,8 @@ export const partnerCustomerDetail = asyncHandler(async (req, resp) => {
     const customer = await queryDB(
         `SELECT c.customer_id, c.customer_name, c.country_code, c.mobile_number, c.email, c.emirates,
             c.address, c.station_id, ps.station_name, c.monthly_session_allocation, c.allocated_time_minutes,
-            c.kwh_allocation_per_month, c.extra_charge_per_min_aed, c.status,
+            c.kwh_allocation_per_month, c.session_time_limit, c.session_kwh_limit,
+            c.extra_charge_per_min_aed, c.status,
             ${formatDateTimeInQuery(['c.created_at', 'c.updated_at'])}
          FROM ${CUSTOMER_TABLE} AS c
          LEFT JOIN partner_charging_stations AS ps ON ps.station_id = c.station_id AND ps.status = 1
@@ -682,7 +701,8 @@ export const partnerCustomerAdd = asyncHandler(async (req, resp) => {
             [
                 'customer_id', 'rider_id', 'customer_name', 'country_code', 'mobile_number', 'email', 'emirates',
                 'address', 'station_id', 'monthly_session_allocation', 'allocated_time_minutes',
-                'kwh_allocation_per_month', /* 'extra_charge_per_min_aed', */ 'status',
+                'kwh_allocation_per_month', 'session_time_limit', 'session_kwh_limit',
+                /* 'extra_charge_per_min_aed', */ 'status',
             ],
             [
                 customer_id,
@@ -697,6 +717,8 @@ export const partnerCustomerAdd = asyncHandler(async (req, resp) => {
                 formCheck.monthly_session_allocation,
                 formCheck.allocated_time_minutes,
                 formCheck.kwh_allocation_per_month,
+                formCheck.session_time_limit,
+                formCheck.session_kwh_limit,
                 // formCheck.extra_charge_per_min_aed,
                 1,
             ]
@@ -793,6 +815,8 @@ export const partnerCustomerEdit = asyncHandler(async (req, resp) => {
             monthly_session_allocation: formCheck.monthly_session_allocation,
             allocated_time_minutes: formCheck.allocated_time_minutes,
             kwh_allocation_per_month: formCheck.kwh_allocation_per_month,
+            session_time_limit: formCheck.session_time_limit,
+            session_kwh_limit: formCheck.session_kwh_limit,
             // extra_charge_per_min_aed: formCheck.extra_charge_per_min_aed,
         };
         if (appAccount.rider_id) updates.rider_id = appAccount.rider_id;

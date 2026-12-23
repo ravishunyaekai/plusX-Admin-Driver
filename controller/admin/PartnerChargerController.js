@@ -5,6 +5,64 @@ import validateFields from '../../validation.js';
 import { queryDB, getPaginatedData, insertRecord, updateRecord } from '../../dbUtils.js';
 import { tryCatchErrorHandler } from '../../middleware/errorHandler.js';
 
+const TIME_LIMIT_KEYS = [
+    'time_limit', 'timeLimit', 'time_limit_minutes', 'timeLimitMinutes', 'free_time_limit',
+];
+const KW_LIMIT_KEYS = [
+    'kw_limit', 'kwLimit', 'kwh_limit', 'kwhLimit', 'free_kw_limit', 'free_kwh_limit',
+];
+
+let chargerLimitColumnsReady = null;
+
+const columnExists = async (table, column) => {
+    const row = await queryDB(
+        `SELECT 1 AS ok FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1`,
+        [table, column]
+    );
+    return Boolean(row);
+};
+
+const addColumnIfMissing = async (table, column, definition) => {
+    if (await columnExists(table, column)) return;
+    try {
+        await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    } catch (error) {
+        if (error?.code !== 'ER_DUP_FIELDNAME') throw error;
+    }
+};
+
+/** Free-charger session caps used to auto-stop charging. Safe on existing DBs. */
+export const ensurePartnerChargerLimitColumns = () => {
+    if (!chargerLimitColumnsReady) {
+        chargerLimitColumnsReady = (async () => {
+            await addColumnIfMissing(
+                'partner_chargers',
+                'time_limit',
+                "DECIMAL(10, 2) NULL DEFAULT NULL COMMENT 'Free charger session time limit in minutes; charging stops when reached'"
+            );
+            await addColumnIfMissing(
+                'partner_chargers',
+                'kw_limit',
+                "DECIMAL(10, 3) NULL DEFAULT NULL COMMENT 'Free charger session energy limit in kWh; charging stops when reached'"
+            );
+        })().catch((error) => {
+            chargerLimitColumnsReady = null;
+            throw error;
+        });
+    }
+    return chargerLimitColumnsReady;
+};
+
+const firstPresentField = (body, keys) => {
+    for (const key of keys) {
+        if (Object.prototype.hasOwnProperty.call(body, key)) {
+            return { present: true, value: body[key] };
+        }
+    }
+    return { present: false, value: undefined };
+};
+
 const STATION_TYPES = ['Public Station', 'Private Station', 'Private Stations'];
 const INVESTED_BY_OPTIONS = ['Client', 'PlusX Electric'];
 const AVAILABLE_FOR_OPTIONS = ['Open for all', 'Residents only'];
@@ -124,7 +182,7 @@ const normalizeStationContactNumber = (contactNumber, countryCode) => {
 };
 
 const CHARGER_DETAIL_COLUMNS = `
-    charger_id, station_id, rated_power_kw, charging_type, unit_price, charging_mode,
+    charger_id, station_id, rated_power_kw, charging_type, unit_price, time_limit, kw_limit, charging_mode,
     overstay_charge_per_min, overstay_starts_in, latitude, longitude,
     manufacturer, model, serial_number, charger_type, connector_type, connector_count,
     input_supply, max_output_voltage_v, ${formatDateInQuery(['installation_date'])},
@@ -580,6 +638,39 @@ const parseGalleryIds = (raw) => {
     return [...new Set(values.map((id) => String(id).trim()).filter(Boolean))];
 };
 
+const parseStringList = parseGalleryIds;
+
+const isRemoveFlag = (value) => (
+    value === true || value === 1 || value === '1' || String(value ?? '').trim().toLowerCase() === 'true'
+);
+
+const existingImageFilename = (value) => {
+    const name = String(value ?? '').trim();
+    if (!name || name === 'null' || name === 'undefined') return '';
+    return name.split('?')[0].split('/').pop();
+};
+
+const resolveStationCoverImage = (req, body = {}, existingCover = null) => {
+    const uploaded = coverImageFilename(req);
+    if (uploaded) return uploaded;
+    const fromBody = existingImageFilename(body.cover_image);
+    if (fromBody) return fromBody;
+    if (isRemoveFlag(body.remove_cover_image)) return null;
+    return existingCover || null;
+};
+
+const uniqueFilenames = (names = []) => [...new Set(
+    names.map((name) => existingImageFilename(name)).filter(Boolean)
+)];
+
+async function loadStationGalleryRows(stationId) {
+    const [rows] = await db.execute(
+        `SELECT id, image_name FROM partner_charging_station_gallery WHERE station_id = ?`,
+        [stationId]
+    );
+    return rows || [];
+}
+
 async function deleteStationGalleryByIds(rawIds, stationId = null) {
     const ids = parseGalleryIds(rawIds);
     for (const galleryId of ids) {
@@ -594,6 +685,64 @@ async function deleteStationGalleryByIds(rawIds, stationId = null) {
         if (galleryData.image_name) deleteFile(PARTNER_STATION_IMAGE_FOLDER, galleryData.image_name);
         await db.execute(`DELETE FROM partner_charging_station_gallery WHERE id = ?`, [galleryId]);
     }
+}
+
+async function syncStationGalleryOnEdit({ stationId, body, req, oldCover, newCover }) {
+    const originalRows = await loadStationGalleryRows(stationId);
+    const deletedIds = new Set(parseGalleryIds(
+        body.deleted_gallery_ids || body.remove_gallery_ids || body.gallery_ids_to_delete
+    ));
+    const galleryImagesProvided = Object.prototype.hasOwnProperty.call(body, 'gallery_images');
+    const keepNames = uniqueFilenames(parseStringList(body.gallery_images)).filter((name) => name !== newCover);
+    const uploadedGallery = uniqueFilenames(galleryFilenames(req)).filter((name) => name !== newCover);
+    const coverCameFromGallery = Boolean(newCover && originalRows.some((row) => row.image_name === newCover));
+
+    let remainingExisting = galleryImagesProvided
+        ? keepNames
+        : originalRows
+            .filter((row) => !deletedIds.has(String(row.id)) && row.image_name !== newCover)
+            .map((row) => row.image_name);
+
+    // Promoting a gallery image to cover should keep the previous cover in the gallery.
+    if (
+        !galleryImagesProvided
+        && coverCameFromGallery
+        && oldCover
+        && oldCover !== newCover
+        && !remainingExisting.includes(oldCover)
+    ) {
+        remainingExisting.push(oldCover);
+    }
+
+    remainingExisting = uniqueFilenames(remainingExisting).filter((name) => name !== newCover);
+
+    for (const row of originalRows) {
+        const keepRow = remainingExisting.includes(row.image_name) && row.image_name !== newCover;
+        if (keepRow) continue;
+        await db.execute(`DELETE FROM partner_charging_station_gallery WHERE id = ?`, [row.id]);
+    }
+
+    const currentRows = await loadStationGalleryRows(stationId);
+    const currentNames = new Set(currentRows.map((row) => row.image_name));
+    const toInsert = [];
+    [...remainingExisting, ...uploadedGallery].forEach((name) => {
+        if (!name || name === newCover || currentNames.has(name) || toInsert.includes(name)) return;
+        toInsert.push(name);
+        currentNames.add(name);
+    });
+    await insertStationGallery(stationId, toInsert);
+
+    const finalRows = await loadStationGalleryRows(stationId);
+    const filesToKeep = new Set([
+        ...finalRows.map((row) => row.image_name),
+        ...(newCover ? [newCover] : []),
+    ]);
+    uniqueFilenames([
+        ...originalRows.map((row) => row.image_name),
+        oldCover,
+    ]).forEach((name) => {
+        if (!filesToKeep.has(name)) deleteFile(PARTNER_STATION_IMAGE_FOLDER, name);
+    });
 }
 
 const resolveAgreementDocument = (req, body) => {
@@ -699,6 +848,10 @@ const parsePartnerChargerBody = (body) => ({
     rated_power_kw: body.rated_power_kw ?? body.rated_power ?? body.ratedPowerKw,
     charging_type: String(body.charging_type ?? body.chargingType ?? 'Free').trim(),
     unit_price: body.unit_price ?? body.unitPrice ?? body.unit_price_aed,
+    time_limit: firstPresentField(body, TIME_LIMIT_KEYS).value,
+    kw_limit: firstPresentField(body, KW_LIMIT_KEYS).value,
+    _time_limit_present: firstPresentField(body, TIME_LIMIT_KEYS).present,
+    _kw_limit_present: firstPresentField(body, KW_LIMIT_KEYS).present,
     overstay_charge_per_min: body.overstay_charge_per_min ?? body.overstayCharges,
     overstay_starts_in: body.overstay_starts_in ?? body.overstayStart,
     latitude: body.latitude ?? body.lat,
@@ -866,6 +1019,27 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         }
     }
 
+    const parseFreeLimit = (value, label) => {
+        if (isBlank(value)) return { empty: true, valid: true, num: null };
+        const num = Number(value);
+        if (!Number.isFinite(num) || num <= 0) {
+            errors.push(`${label} is invalid.`);
+            return { empty: false, valid: false, num: null };
+        }
+        return { empty: false, valid: true, num };
+    };
+
+    let time_limit = null;
+    let kw_limit = null;
+    if (chargingType === 'Free') {
+        const parsedTime = parseFreeLimit(fields.time_limit, 'Time Limit');
+        const parsedKw = parseFreeLimit(fields.kw_limit, 'kW Limit');
+        if (parsedTime.valid) time_limit = parsedTime.num;
+        if (parsedKw.valid) kw_limit = parsedKw.num;
+        if (time_limit != null) time_limit = Math.round(time_limit * 100) / 100;
+        if (kw_limit != null) kw_limit = Math.round(kw_limit * 1000) / 1000;
+    }
+
     const rated_power_kw = Number(fields.rated_power_kw);
     const max_output_voltage_v = Number(fields.max_output_voltage_v);
     const connector_count = Number(fields.connector_count);
@@ -879,6 +1053,8 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         installation_date: installation.sqlDate,
         unit_price: chargingType === 'Paid' ? unit_price : null,
         charging_type: chargingType || 'Free',
+        time_limit: chargingType === 'Free' ? time_limit : null,
+        kw_limit: chargingType === 'Free' ? kw_limit : null,
         overstay_charge_per_min: overstayCharge.valid ? overstayCharge.num : null,
         overstay_starts_in: overstayStart.valid ? overstayStart.num : null,
         latitude: lat.valid ? lat.num : null,
@@ -1253,7 +1429,7 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
                 invested_by_name,
                 remarks,
                 resolveAgreementDocument(req, body) ?? null,
-                coverImageFilename(req),
+                resolveStationCoverImage(req, body) || galleryFilenames(req)[0] || null,
                 plusx_revenue_share,
                 customer_revenue_share,
                 show_on_public_list,
@@ -1270,7 +1446,11 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
             return resp.json({ status: 0, code: 500, message: ['Failed to add station. Please try again.'] });
         }
 
-        await insertStationGallery(station_id, galleryFilenames(req));
+        const savedCover = resolveStationCoverImage(req, body) || galleryFilenames(req)[0] || null;
+        await insertStationGallery(
+            station_id,
+            galleryFilenames(req).filter((name) => name !== savedCover)
+        );
 
         return resp.json({
             status: 1,
@@ -1319,7 +1499,7 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
         );
         if (!exists) return resp.json({ status: 0, code: 404, message: ['Station not found.'] });
 
-        const newCover = coverImageFilename(req);
+        const newCover = resolveStationCoverImage(req, body, exists.cover_image);
         const updates = {
             station_name,
             station_type,
@@ -1341,21 +1521,20 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
             available_for,
             parking_free,
             parking_fee_per_hour,
-            cover_image: newCover || exists.cover_image || null,
+            cover_image: newCover,
         };
 
         const agreement = resolveAgreementDocument(req, body);
         if (agreement !== undefined) updates.agreement_document = agreement;
 
         await updateRecord('partner_charging_stations', updates, ['station_id'], [station_id]);
-        await deleteStationGalleryByIds(
-            body.deleted_gallery_ids || body.remove_gallery_ids || body.gallery_ids_to_delete,
-            station_id
-        );
-        await insertStationGallery(station_id, galleryFilenames(req));
-        if (newCover && exists.cover_image && exists.cover_image !== newCover) {
-            deleteFile(PARTNER_STATION_IMAGE_FOLDER, exists.cover_image);
-        }
+        await syncStationGalleryOnEdit({
+            stationId: station_id,
+            body,
+            req,
+            oldCover: exists.cover_image || null,
+            newCover,
+        });
 
         return resp.json({ status: 1, code: 200, message: ['Station updated successfully!'] });
     } catch (error) {
@@ -1403,6 +1582,7 @@ export const allPartnerStationList = asyncHandler(async (req, resp) => {
 
 export const partnerChargerList = async (req, resp) => {
     try {
+        await ensurePartnerChargerLimitColumns();
         const {
             page_no = 1,
             search_text = '',
@@ -1437,6 +1617,7 @@ export const partnerChargerList = async (req, resp) => {
             joinTable: ' partner_charging_stations AS ps',
             joinCondition: 'pc.station_id = ps.station_id AND ps.status = 1',
             columns: `pc.charger_id, ps.station_name, pc.station_id, pc.charging_type, pc.unit_price,
+                pc.time_limit, pc.kw_limit,
                 pc.charger_type, pc.rated_power_kw, pc.connector_type, pc.connector_count,
                 pc.charger_status, pc.charger_status AS status, pc.online`,
             sortColumn: 'pc.id',
@@ -1465,6 +1646,7 @@ export const partnerChargerList = async (req, resp) => {
 };
 
 export const partnerChargerFormData = asyncHandler(async (req, resp) => {
+    await ensurePartnerChargerLimitColumns();
     const { charger_id } = mergeParam(req);
     const payload = {
         ...chargerEnumPayload(),
@@ -1486,13 +1668,14 @@ export const partnerChargerFormData = asyncHandler(async (req, resp) => {
 });
 
 export const partnerChargerDetail = asyncHandler(async (req, resp) => {
+    await ensurePartnerChargerLimitColumns();
     const { charger_id } = mergeParam(req);
     const { isValid, errors } = validateFields(mergeParam(req), { charger_id: ['required'] });
     if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
     const charger = await queryDB(
         `SELECT pc.charger_id, pc.station_id, ps.station_name, pc.rated_power_kw, pc.charging_type,
-            pc.unit_price, pc.charging_mode, pc.overstay_charge_per_min, pc.overstay_starts_in,
+            pc.unit_price, pc.time_limit, pc.kw_limit, pc.charging_mode, pc.overstay_charge_per_min, pc.overstay_starts_in,
             pc.latitude, pc.longitude,
             pc.manufacturer, pc.model, pc.serial_number,
             pc.charger_type, pc.connector_type, pc.connector_count, pc.input_supply,
@@ -1519,6 +1702,7 @@ export const partnerChargerDetail = asyncHandler(async (req, resp) => {
 
 export const partnerChargerAdd = asyncHandler(async (req, resp) => {
     try {
+        await ensurePartnerChargerLimitColumns();
         const body = mergeParam(req);
         const fields = parsePartnerChargerBody(body);
         const validation = validatePartnerChargerForm(fields, { isEdit: false });
@@ -1552,6 +1736,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             installation_date,
             unit_price,
             charging_type,
+            time_limit,
+            kw_limit,
             overstay_charge_per_min,
             overstay_starts_in,
             latitude,
@@ -1568,7 +1754,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
         const insert = await insertRecord(
             'partner_chargers',
             [
-                'charger_id', 'station_id', 'rated_power_kw', 'charging_type', 'unit_price', 'charging_mode',
+                'charger_id', 'station_id', 'rated_power_kw', 'charging_type', 'unit_price',
+                'time_limit', 'kw_limit', 'charging_mode',
                 'overstay_charge_per_min', 'overstay_starts_in', 'latitude', 'longitude',
                 'manufacturer', 'model', 'serial_number', 'charger_type', 'connector_type', 'connector_count',
                 'input_supply', 'max_output_voltage_v', 'installation_date', 'sim_iccid', 'imei',
@@ -1582,6 +1769,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
                 rated_power_kw,
                 charging_type,
                 unit_price,
+                time_limit,
+                kw_limit,
                 charging_mode,
                 overstay_charge_per_min,
                 overstay_starts_in,
@@ -1629,6 +1818,7 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
 
 export const partnerChargerEdit = asyncHandler(async (req, resp) => {
     try {
+        await ensurePartnerChargerLimitColumns();
         const body = mergeParam(req);
         const fields = parsePartnerChargerBody(body);
         const validation = validatePartnerChargerForm(fields, { isEdit: true });
@@ -1664,6 +1854,8 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             installation_date,
             unit_price,
             charging_type,
+            time_limit,
+            kw_limit,
             overstay_charge_per_min,
             overstay_starts_in,
             latitude,
@@ -1672,18 +1864,27 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
         } = validation;
 
         const exists = await queryDB(
-            `SELECT id FROM partner_chargers WHERE charger_id = ? AND status = 1`,
+            `SELECT id, time_limit, kw_limit FROM partner_chargers WHERE charger_id = ? AND status = 1`,
             [charger_id]
         );
         if (!exists) return resp.json({ status: 0, code: 404, message: ['Charger not found.'] });
 
         if (!(await assertStationExists(station_id, resp))) return;
 
+        const resolvedTimeLimit = charging_type === 'Free'
+            ? (fields._time_limit_present ? time_limit : (exists.time_limit ?? null))
+            : null;
+        const resolvedKwLimit = charging_type === 'Free'
+            ? (fields._kw_limit_present ? kw_limit : (exists.kw_limit ?? null))
+            : null;
+
         const updates = {
             station_id,
             rated_power_kw,
             charging_type,
             unit_price,
+            time_limit: resolvedTimeLimit,
+            kw_limit: resolvedKwLimit,
             charging_mode,
             manufacturer,
             model,
@@ -1722,12 +1923,14 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
 
 /** Chargers at a station — customer add/edit multi-select dropdown */
 export const partnerChargersByStation = asyncHandler(async (req, resp) => {
+    await ensurePartnerChargerLimitColumns();
     const { station_id } = mergeParam(req);
     const { isValid, errors } = validateFields(mergeParam(req), { station_id: ['required'] });
     if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
     const [rows] = await db.execute(`
-        SELECT charger_id AS value, charger_id AS label, charger_status, rated_power_kw, charging_type
+        SELECT charger_id AS value, charger_id AS label, charger_status, rated_power_kw, charging_type,
+            time_limit, kw_limit
         FROM partner_chargers
         WHERE station_id = ? AND status = 1
         ORDER BY charger_id ASC

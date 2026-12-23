@@ -109,7 +109,8 @@ export const customerDetails = asyncHandler(async (req, resp) => {
     const customer = await queryDB(
         `SELECT c.customer_id, c.customer_name, c.country_code, c.mobile_number, c.email, c.emirates,
             c.address, c.station_id, ps.station_name, c.monthly_session_allocation, c.allocated_time_minutes,
-            c.kwh_allocation_per_month, c.extra_charge_per_min_aed, c.status,
+            c.kwh_allocation_per_month, c.session_time_limit, c.session_kwh_limit,
+            c.extra_charge_per_min_aed, c.status,
             ${formatDateTimeInQuery(['c.created_at', 'c.updated_at'])}
          FROM ${CUSTOMER_TABLE} AS c
          LEFT JOIN partner_charging_stations AS ps ON ps.station_id = c.station_id AND ps.status = 1

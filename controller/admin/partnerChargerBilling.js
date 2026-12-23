@@ -20,7 +20,8 @@ export const loadCustomerForStation = async (customer_id, station_id) => queryDB
     `SELECT c.customer_id, c.rider_id, c.customer_name, c.mobile_number, c.email, c.address,
             c.station_id, ps.station_name,
             c.monthly_session_allocation, c.allocated_time_minutes,
-            c.kwh_allocation_per_month, c.extra_charge_per_min_aed
+            c.kwh_allocation_per_month, c.session_time_limit, c.session_kwh_limit,
+            c.extra_charge_per_min_aed
      FROM partner_charger_customers AS c
      INNER JOIN partner_charging_stations AS ps
         ON ps.station_id = c.station_id AND ps.status = 1
@@ -56,20 +57,35 @@ export const buildCustomerDataSnapshot = (customer, per_kwh_charge, station_name
     monthly_session_allocation: customer.monthly_session_allocation,
     allocated_time_minutes: customer.allocated_time_minutes,
     kwh_allocation_per_month: Number(customer.kwh_allocation_per_month),
+    session_time_limit: Number(customer.session_time_limit) || 0,
+    session_kwh_limit: Number(customer.session_kwh_limit) || 0,
     extra_charge_per_min_aed: Number(customer.extra_charge_per_min_aed),
     per_kwh_charge: per_kwh_charge,
 });
 
 /**
- * Overtime minutes for one session — per-session share of monthly allocated time.
+ * Overtime minutes for one session.
+ * Uses Per Session Time Limit when set; otherwise falls back to the monthly
+ * allocated time divided by the monthly session allocation.
  */
 export const computeSessionExtraMinutes = (durationMinutes, customer) => {
     const duration = Math.max(Number(durationMinutes) || 0, 0);
+    const sessionLimit = Math.max(Number(customer.session_time_limit) || 0, 0);
+    if (sessionLimit) return Math.max(0, Math.ceil(duration - sessionLimit));
+
     const sessionsAlloc = Math.max(Number(customer.monthly_session_allocation) || 0, 0);
     const totalAllocMin = Math.max(Number(customer.allocated_time_minutes) || 0, 0);
     if (!sessionsAlloc || !totalAllocMin) return 0;
     const perSessionAllowance = totalAllocMin / sessionsAlloc;
     return Math.max(0, Math.ceil(duration - perSessionAllowance));
+};
+
+/** Energy above the customer's Per Session KWh Limit. */
+export const computeSessionExtraKwh = (totalConsumption, customer) => {
+    const kwh = Math.max(Number(totalConsumption) || 0, 0);
+    const sessionLimit = Math.max(Number(customer.session_kwh_limit) || 0, 0);
+    if (!sessionLimit) return 0;
+    return Math.max(0, Math.round((kwh - sessionLimit) * 1000) / 1000);
 };
 
 export const computeSessionAmounts = ({
@@ -164,6 +180,8 @@ export const buildMonthlyInvoiceTotals = async ({
         total_amount,
         kwh_allocation_per_month: Number(customer.kwh_allocation_per_month) || 0,
         allocated_time_minutes: Number(customer.allocated_time_minutes) || 0,
+        session_time_limit: Number(customer.session_time_limit) || 0,
+        session_kwh_limit: Number(customer.session_kwh_limit) || 0,
     };
 };
 

@@ -70,7 +70,8 @@ export const getPartnerInvoiceData = asyncHandler(async (req, resp) => {
             `SELECT c.customer_id, c.rider_id, c.customer_name, c.mobile_number, c.email, c.address,
                     c.station_id, ps.station_name,
                     c.monthly_session_allocation, c.allocated_time_minutes,
-                    c.kwh_allocation_per_month, c.extra_charge_per_min_aed
+                    c.kwh_allocation_per_month, c.session_time_limit, c.session_kwh_limit,
+                    c.extra_charge_per_min_aed
              FROM partner_charger_customers AS c
              INNER JOIN partner_charging_stations AS ps
                 ON ps.station_id = c.station_id AND ps.status = 1
@@ -144,7 +145,8 @@ export const createPartnerChargeInvoice = asyncHandler(async (req, resp) => {
                 `SELECT c.customer_id, c.rider_id, c.customer_name, c.mobile_number, c.email, c.address,
                         c.station_id, ps.station_name,
                         c.monthly_session_allocation, c.allocated_time_minutes,
-                        c.kwh_allocation_per_month, c.extra_charge_per_min_aed
+                        c.kwh_allocation_per_month, c.session_time_limit, c.session_kwh_limit,
+                        c.extra_charge_per_min_aed
                  FROM partner_charger_customers AS c
                  INNER JOIN partner_charging_stations AS ps
                     ON ps.station_id = c.station_id AND ps.status = 1

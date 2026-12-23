@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS partner_charger_customers (
     monthly_session_allocation INT UNSIGNED NOT NULL DEFAULT 0,
     allocated_time_minutes     INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Allocated time in minutes per month',
     kwh_allocation_per_month   DECIMAL(10, 3) NOT NULL DEFAULT 0.000,
+    session_time_limit         INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Per session time limit in minutes',
+    session_kwh_limit          DECIMAL(10, 3) NOT NULL DEFAULT 0.000 COMMENT 'Per session kWh limit',
     extra_charge_per_min_aed   DECIMAL(10, 4) NOT NULL DEFAULT 0.0000 COMMENT 'AED per minute over allocated time',
     status                     TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1=active row, 0=soft deleted',
     created_at                 DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,

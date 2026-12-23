@@ -3,9 +3,10 @@ import { queryDB, getPaginatedData } from '../../dbUtils.js';
 import validateFields from '../../validation.js';
 import { assertStationScope } from '../../middleware/partnerStation/authenticationMiddleware.js';
 import { scopedStationIds, denyStationScope, emptyPagedList } from './clientScope.js';
-import { appendCreatedAtRangeWhere } from '../admin/PartnerChargerController.js';
+import { appendCreatedAtRangeWhere, ensurePartnerChargerLimitColumns } from '../admin/PartnerChargerController.js';
 
 export const chargerList = asyncHandler(async (req, resp) => {
+    await ensurePartnerChargerLimitColumns();
     const {
         station_id,
         page_no = 1,
@@ -46,7 +47,8 @@ export const chargerList = asyncHandler(async (req, resp) => {
         joinTable: ' partner_charging_stations AS ps',
         joinCondition: 'pc.station_id = ps.station_id AND ps.status = 1',
         columns: `pc.charger_id, pc.station_id, ps.station_name, ps.station_type,
-            pc.charging_type, pc.charger_type, pc.rated_power_kw, pc.connector_type, pc.connector_count,
+            pc.charging_type, pc.unit_price, pc.time_limit, pc.kw_limit,
+            pc.charger_type, pc.rated_power_kw, pc.connector_type, pc.connector_count,
             pc.charger_status, pc.charger_status AS status, pc.online`,
         sortColumn: 'pc.id',
         sortOrder: 'DESC',
@@ -70,6 +72,7 @@ export const chargerList = asyncHandler(async (req, resp) => {
 });
 
 export const chargerDetails = asyncHandler(async (req, resp) => {
+    await ensurePartnerChargerLimitColumns();
     const { station_id, charger_id } = mergeParam(req);
 
     const { isValid, errors } = validateFields(mergeParam(req), {
@@ -80,7 +83,7 @@ export const chargerDetails = asyncHandler(async (req, resp) => {
     const charger = await queryDB(`
         SELECT
             pc.charger_id, pc.station_id, ps.station_name, pc.rated_power_kw, pc.charging_type,
-            pc.unit_price, pc.charging_mode, pc.overstay_charge_per_min, pc.overstay_starts_in,
+            pc.unit_price, pc.time_limit, pc.kw_limit, pc.charging_mode, pc.overstay_charge_per_min, pc.overstay_starts_in,
             pc.latitude, pc.longitude,
             pc.manufacturer, pc.model, pc.serial_number,
             pc.charger_type, pc.connector_type, pc.connector_count, pc.input_supply,

@@ -7,6 +7,7 @@ import {
     SESSION_TABLE,
     buildCustomerDataSnapshot,
     computeSessionExtraMinutes,
+    computeSessionExtraKwh,
     computeSessionAmounts,
     resolvePerKwhChargeAed,
     loadCustomerForStation,
@@ -104,6 +105,7 @@ export const partnerChargingSessionSyncFromIot = asyncHandler(async (req, resp) 
 
         const durationMinutes = Math.max(Math.ceil((Number(summary.duration_seconds) || 0) / 60), 0);
         const extra_minutes = computeSessionExtraMinutes(durationMinutes, customer);
+        const extra_kwh = computeSessionExtraKwh(total_consumption, customer);
         const { energy_amount, extra_amount, subtotal } = computeSessionAmounts({
             total_consumption,
             extra_minutes,
@@ -112,7 +114,10 @@ export const partnerChargingSessionSyncFromIot = asyncHandler(async (req, resp) 
             extra_charge_per_min_aed: customer.extra_charge_per_min_aed,
         });
 
-        const customer_data = buildCustomerDataSnapshot(customer, per_kwh, customer.station_name);
+        const customer_data = {
+            ...buildCustomerDataSnapshot(customer, per_kwh, customer.station_name),
+            extra_kwh,
+        };
         const rider_id = customer.rider_id || '';
 
         if (!rider_id) {

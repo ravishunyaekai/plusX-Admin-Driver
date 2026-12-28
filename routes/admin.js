@@ -61,7 +61,7 @@ import {
     partnerCustomerEdit,
 } from '../controller/admin/PartnerChargerCustomerController.js';
  
-import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList } from "../controller/admin/PortableChargingOfflineLeads.js";
+import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList} from "../controller/admin/PortableChargingOfflineLeads.js";
 
 const router = Router();
 
@@ -322,29 +322,29 @@ const adminRoutes = [
     { method: 'post',  path: '/vendor-customer-edit',    handler: editCustomer },
 
     /* Partner Chargers Management */
-    { method: 'post', path: '/partner-chargers-dashboard', handler: partnerChargersDashboard },
-    { method: 'post', path: '/partner-station-list',      handler: partnerStationList },
-    { method: 'post', path: '/partner-station-details',   handler: partnerStationDetail },
-    { method: 'post', path: '/partner-station-form-data', handler: partnerStationFormData },
-    { method: 'post', path: '/partner-station-add',       handler: partnerStationAdd },
-    { method: 'post', path: '/partner-station-edit',      handler: partnerStationEdit },
-    { method: 'post', path: '/all-partner-station-list',  handler: allPartnerStationList },
-    { method: 'post', path: '/partner-charger-list',      handler: partnerChargerList },
-    { method: 'post', path: '/partner-charger-details',   handler: partnerChargerDetail },
-    { method: 'post', path: '/partner-charger-form-data', handler: partnerChargerFormData },
-    { method: 'post', path: '/partner-charger-add',       handler: partnerChargerAdd },
-    { method: 'post', path: '/partner-charger-edit',      handler: partnerChargerEdit },
-    { method: 'post', path: '/partner-chargers-by-station', handler: partnerChargersByStation },
-    { method: 'post', path: '/partner-customer-form-data', handler: partnerCustomerFormData },
-    { method: 'post', path: '/partner-customer-list',    handler: partnerCustomerList },
-    { method: 'post', path: '/partner-customer-details', handler: partnerCustomerDetail },
-    { method: 'post', path: '/partner-customer-add',     handler: partnerCustomerAdd },
-    { method: 'post', path: '/partner-customer-edit',    handler: partnerCustomerEdit },
-    { method: 'post', path: '/partner-session-list',    handler: partnerChargerSessionList },
-    { method: 'post', path: '/partner-session-details', handler: partnerChargerSessionDetail },
-    { method: 'post', path: '/partner-alert-list',      handler: partnerChargerAlertList },
-    { method: 'post', path: '/partner-alert-details',   handler: partnerChargerAlertDetail },
-    { method: 'post', path: '/partner-alert-update',    handler: partnerChargerAlertUpdate },
+    { method: 'post', path: '/partner-chargers-dashboard',   handler: partnerChargersDashboard },
+    { method: 'post', path: '/partner-station-list',         handler: partnerStationList },
+    { method: 'post', path: '/partner-station-details',      handler: partnerStationDetail },
+    { method: 'post', path: '/partner-station-form-data',    handler: partnerStationFormData },
+    { method: 'post', path: '/partner-station-add',          handler: partnerStationAdd },
+    { method: 'post', path: '/partner-station-edit',         handler: partnerStationEdit },
+    { method: 'post', path: '/all-partner-station-list',     handler: allPartnerStationList },
+    { method: 'post', path: '/partner-charger-list',         handler: partnerChargerList },
+    { method: 'post', path: '/partner-charger-details',      handler: partnerChargerDetail },
+    { method: 'post', path: '/partner-charger-form-data',    handler: partnerChargerFormData },
+    { method: 'post', path: '/partner-charger-add',          handler: partnerChargerAdd },
+    { method: 'post', path: '/partner-charger-edit',         handler: partnerChargerEdit },
+    { method: 'post', path: '/partner-chargers-by-station',  handler: partnerChargersByStation },
+    { method: 'post', path: '/partner-customer-form-data',   handler: partnerCustomerFormData },
+    { method: 'post', path: '/partner-customer-list',        handler: partnerCustomerList },
+    { method: 'post', path: '/partner-customer-details',     handler: partnerCustomerDetail },
+    { method: 'post', path: '/partner-customer-add',         handler: partnerCustomerAdd },
+    { method: 'post', path: '/partner-customer-edit',        handler: partnerCustomerEdit },
+    { method: 'post', path: '/partner-session-list',         handler: partnerChargerSessionList },
+    { method: 'post', path: '/partner-session-details',      handler: partnerChargerSessionDetail },
+    { method: 'post', path: '/partner-alert-list',           handler: partnerChargerAlertList },
+    { method: 'post', path: '/partner-alert-details',        handler: partnerChargerAlertDetail },
+    { method: 'post', path: '/partner-alert-update',         handler: partnerChargerAlertUpdate },
 
     /* RSA Van Routes */ 
     { method: 'post',  path: '/rsa-van-list',       handler: rsaVanList },

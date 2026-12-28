@@ -224,12 +224,8 @@ const updateOfflineBookingRow = async (updates, request_id, connection) => {
 // Lead Details are required only when booking is not completed and status is Not Converted (NC).
 // When status moves off NC or the booking is completed, keep existing DB values (do not clear).
 const resolveOfflineLeadDetails = ({
-    orderStatus,
-    isBookingNotCompleted,
-    reason_for_non_conversion,
-    lead_remarks,
-    existingReason = null,
-    existingLeadRemarks = null,
+    orderStatus, isBookingNotCompleted, reason_for_non_conversion,
+    lead_remarks, existingReason = null, existingLeadRemarks = null,
 }) => {
     if (!isBookingNotCompleted || orderStatus !== 'NC') {
         return {
@@ -237,7 +233,6 @@ const resolveOfflineLeadDetails = ({
             lead_remarks: existingLeadRemarks ?? null,
         };
     }
-
     const reason = normalizeNonConversionReason(reason_for_non_conversion);
     if (!reason) {
         const missing = !String(reason_for_non_conversion ?? '').trim();
@@ -247,10 +242,9 @@ const resolveOfflineLeadDetails = ({
                 : RSA_OFFLINE_NON_CONVERSION_REASON_MSG,
         };
     }
-
     return {
-        reason_for_non_conversion: reason,
-        lead_remarks: toNullableText(lead_remarks),
+        reason_for_non_conversion : reason,
+        lead_remarks              : toNullableText(lead_remarks),
     };
 };
 
@@ -312,7 +306,6 @@ const resolveOfflineRsaDriver = async (driverId, driver_name, booking_completed_
     if (!rsa) {
         return null;
     }
-
     return {
         rsa_id      : rsa.rsa_id,
         driver_name : completedByDriver || rsa.rsa_name,
@@ -323,19 +316,11 @@ const RSA_OFFLINE_PROOF_FOLDER = 'rsa-offline-proof';
 const RIDER_EMAIL_CONFLICT_MSG = 'Email already exists';
 
 // Finds a rider by mobile or creates one; returns emailConflict when that email belongs to another mobile.
-const findOrCreateRiderByMobile = async ({
-    mobile,
-    country_code,
-    customer_name,
-    email,
-    emirates,
+const findOrCreateRiderByMobile = async ({ mobile, country_code, customer_name, email, emirates,
 }, connection = null) => {
     const existing = await queryDB(
-        `SELECT rider_id FROM riders WHERE rider_mobile = ? LIMIT 1`,
-        [mobile],
-        connection
+        `SELECT rider_id FROM riders WHERE rider_mobile = ? LIMIT 1`, [mobile], connection
     );
-
     const riderEmail = email || null;
     if (riderEmail) {
         const emailTaken = await queryDB(
@@ -416,12 +401,7 @@ const buildRiderCustomerName = (rider) => {
 };
 
 // Prefer existing request values; fill empty name / emirates (and missing contact) from riders.
-const applyRiderDefaultsForIncompleteBooking = ({
-    customer_name,
-    emirates,
-    mobile_no,
-    email_id,
-    country_code,
+const applyRiderDefaultsForIncompleteBooking = ({ customer_name, emirates, mobile_no, email_id, country_code,
 }, rider) => {
     if (!rider) {
         return {
@@ -523,42 +503,28 @@ export const bookingList = asyncHandler(async (req, resp) => {
         whereValues.push(status);
         whereOperators.push('=');
     }
-
     // Online bookings stay in road_assistance. Completed offline bookings (PU) are shown in the same list.
     const combinedBookings = `(
         SELECT
-            ra.request_id,
-            ra.rider_id,
-            ra.name,
-            ROUND(ra.price / 100, 2) AS price,
-            ra.order_status,
-            ra.created_at,
-            (SELECT rsa_name FROM rsa WHERE rsa.rsa_id = ra.rsa_id LIMIT 1) AS rsa_name,
-            'Online' AS booking_source,
-            ra.van_id
+            ra.request_id, ra.rider_id, ra.name, ROUND(ra.price / 100, 2) AS price,
+            ra.order_status, ${formatDateTimeInQuery(['ra.created_at'])}, ra.van_id, r.rsa_name, ra.contact_no
         FROM road_assistance AS ra
-        WHERE ra.order_status != 'PNR'
-          AND COALESCE(ra.device_name, '') != '${RSA_OFFLINE_DEVICE_NAME}'
+        LEFT JOIN rsa AS r ON r.rsa_id = ra.rsa_id
+        WHERE ra.order_status != 'PNR' AND COALESCE(ra.device_name, '') != '${RSA_OFFLINE_DEVICE_NAME}'
         UNION ALL
         SELECT
-            b.request_id,
-            b.rider_id,
-            b.customer_name AS name,
-            ROUND(COALESCE(b.price, 0), 2) AS price,
-            b.order_status,
-            b.created_at,
-            (SELECT r.rsa_name FROM rsa AS r WHERE r.rsa_id = b.rsa_id LIMIT 1) AS rsa_name,
-            'Offline' AS booking_source,
-            b.van_id
+            b.request_id, b.rider_id, b.customer_name AS name, ROUND(COALESCE(b.price, 0), 2) AS price,
+            b.order_status, DATE_FORMAT( b.booking_date, '%Y-%m-%d' ) AS created_at, b.van_id, r.rsa_name, b.mobile_no AS contact_no
         FROM ${RSA_OFFLINE_BOOKING_TABLE} AS b
+        LEFT JOIN rsa AS r ON r.rsa_id = b.rsa_id
         WHERE b.order_status = 'PU'
     ) AS bookings`;
 
     const result = await getPaginatedData({
         tableName : combinedBookings,
-        columns   : `request_id, rider_id, name, price, order_status, booking_source, ${formatDateTimeInQuery(['created_at'])}, rsa_name, van_id`,
-        liveSearchFields : ['request_id', 'name'],
-        liveSearchTexts  : [search_text, search_text],
+        columns   : `request_id, rider_id, name, price, order_status, created_at, rsa_name, van_id, contact_no`,
+        liveSearchFields : ['request_id', 'name', 'contact_no'],
+        liveSearchTexts  : [search_text, search_text, search_text],
         sortColumn       : 'created_at',
         sortOrder        : 'DESC',
         page_no,
@@ -567,29 +533,6 @@ export const bookingList = asyncHandler(async (req, resp) => {
         whereValue    : whereValues,
         whereOperator : whereOperators
     });
-
-    const offlineCountFilters = [`order_status = 'PU'`];
-    const offlineCountParams  = [];
-    if (createdStart && createdEnd) {
-        offlineCountFilters.push('created_at >= ?', 'created_at <= ?');
-        offlineCountParams.push(createdStart, createdEnd);
-    }
-    if (status) {
-        offlineCountFilters.push('order_status = ?');
-        offlineCountParams.push(status);
-    }
-    const trimmedSearch = String(search_text || '').trim();
-    if (trimmedSearch) {
-        offlineCountFilters.push('(request_id LIKE ? OR customer_name LIKE ?)');
-        offlineCountParams.push(`%${trimmedSearch}%`, `%${trimmedSearch}%`);
-    }
-    const offlineCount = await queryDB(
-        `SELECT COUNT(*) AS offline_completed_count
-         FROM ${RSA_OFFLINE_BOOKING_TABLE}
-         WHERE ${offlineCountFilters.join(' AND ')}`,
-        offlineCountParams
-    );
-
     return resp.json({
         status     : 1,
         code       : 200,
@@ -597,113 +540,117 @@ export const bookingList = asyncHandler(async (req, resp) => {
         data       : result.data,
         total_page : result.totalPage,
         total      : result.total,
-        offline_completed_count : Number(offlineCount?.offline_completed_count || 0),
     });
 });
 
 // Shared offline booking payload. The dedicated offline details API and the main booking details API both use it.
 const loadOfflineBookingDetails = async (request_id) => {
-    const booking = await queryDB(`
-        SELECT
-            b.request_id, b.rider_id, b.is_booking_completed, ${formatDateTimeInQuery(['b.created_at'])},
-            DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
-            DATE_FORMAT(b.booking_completed_date, '%Y-%m-%d') AS booking_completed_date,
-            b.customer_name AS name, b.mobile_no AS contact_no, b.email_id AS email, b.country_code,
-            b.order_status, b.address AS pickup_address, b.emirates, b.location_link,
-            b.vehicle_data, b.battery_level, b.jump_start_required,
-            b.price, b.booking_price, b.mode_of_payment, b.rsa_id, b.van_id, b.van_data, b.proof_of_transaction,
-            b.service_terms_condition,
-            b.cancellation_remarks, b.cancelled_by,
-            b.reason_for_non_conversion, b.lead_remarks,
-            (SELECT h.driver_name FROM ${RSA_OFFLINE_HISTORY_TABLE} AS h
-                WHERE h.order_id = b.request_id ORDER BY h.id DESC LIMIT 1) AS driver_name,
-            r.rsa_name,
-            r.country_code AS driver_country_code,
-            r.mobile AS driver_mobile_no,
-            inv.invoice_id,
-            COALESCE(b.payment_status, inv.payment_status) AS payment_status,
-            COALESCE(b.transaction_id, inv.transaction_id) AS transaction_id, rv.pod_name
-        FROM ${RSA_OFFLINE_BOOKING_TABLE} AS b
-        LEFT JOIN ${RSA_OFFLINE_INVOICE_TABLE} AS inv ON inv.request_id = b.request_id
-        LEFT JOIN rsa AS r ON r.rsa_id = b.rsa_id
-        LEFT JOIN roadside_vans AS rv ON rv.pod_id = b.van_id
-        WHERE b.request_id = ?
-        LIMIT 1
-    `, [request_id]);
 
+    const [booking, historyResult] = await Promise.all([
+        queryDB(`
+            SELECT
+                b.request_id, b.rider_id, b.is_booking_completed, ${formatDateTimeInQuery(['b.created_at'])},
+                DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
+                DATE_FORMAT(b.booking_completed_date, '%Y-%m-%d') AS booking_completed_date,
+                b.customer_name AS name, b.mobile_no AS contact_no, b.email_id AS email, b.country_code,
+                b.order_status, b.address AS pickup_address, b.emirates, b.location_link,
+                b.vehicle_data, b.battery_level, b.jump_start_required, b.price, b.booking_price, 
+                b.mode_of_payment, b.rsa_id, b.van_id, b.van_data, b.proof_of_transaction, 
+                b.service_terms_condition, b.cancellation_remarks, b.cancelled_by,
+                b.reason_for_non_conversion, b.lead_remarks, r.rsa_name, inv.invoice_id,
+                r.country_code AS driver_country_code, r.mobile AS driver_mobile_no,
+                (SELECT h.driver_name FROM ${RSA_OFFLINE_HISTORY_TABLE} AS h
+                    WHERE h.order_id = b.request_id ORDER BY h.id DESC LIMIT 1
+                ) AS driver_name,
+                COALESCE(b.payment_status, inv.payment_status) AS payment_status,
+                COALESCE(b.transaction_id, inv.transaction_id) AS transaction_id, rv.pod_name,
+                b.booking_completed_time
+            FROM ${RSA_OFFLINE_BOOKING_TABLE} AS b
+            LEFT JOIN ${RSA_OFFLINE_INVOICE_TABLE} AS inv ON inv.request_id = b.request_id
+            LEFT JOIN rsa AS r ON r.rsa_id = b.rsa_id
+            LEFT JOIN roadside_vans AS rv ON rv.pod_id = b.van_id
+            WHERE b.request_id = ?
+            LIMIT 1 `, [ request_id ] 
+        ),
+        db.execute(`
+            SELECT order_status, driver_name, rsa_id, remarks, ${formatDateTimeInQuery(['created_at'])}
+            FROM ${RSA_OFFLINE_HISTORY_TABLE}
+            WHERE order_id = ?
+            ORDER BY id ASC `, [ request_id ]
+        )
+    ]);
     if (!booking) return null;
 
-    const [history] = await db.execute(`
-        SELECT order_status, driver_name, rsa_id, remarks, ${formatDateTimeInQuery(['created_at'])}
-        FROM ${RSA_OFFLINE_HISTORY_TABLE}
-        WHERE order_id = ?
-        ORDER BY id ASC
-    `, [request_id]);
+    const [history] = historyResult;
 
-    // vehicle_data is stored as "Make, Model" but the edit form needs the two dropdowns separately
-    const [vehicleMake = null, ...vehicleModelParts] = String(booking.vehicle_data || '')
-        .split(',')
-        .map((part) => part.trim())
-        .filter(Boolean);
+    // Parse vehicle data
+    const [vehicleMake = null, ...vehicleModelParts] =
+        String(booking.vehicle_data || '') .split(',') .map(part => part.trim()) .filter(Boolean);
 
-    const driverContact = [booking.driver_country_code, booking.driver_mobile_no].filter(Boolean).join('-');
-    booking.price                    = Number(booking.price || 0).toFixed(2);
-    booking.vehicle_make             = vehicleMake;
-    booking.vehicle_model            = vehicleModelParts.join(', ') || null;
-    booking.mobile_no                = booking.contact_no;
-    booking.booking_source           = 'Offline';
-    booking.rsa_data                 = [booking.rsa_name, driverContact].filter(Boolean).join(',');
-    booking.pickup_latitude          = null;
-    booking.pickup_longitude         = null;
-    booking.parking_number           = null;
-    booking.parking_floor            = null;
-    booking.vehicle_id               = null;
-    booking.current_percent          = booking.battery_level;
-    booking.imageUrl                 = `${process.env.DIR_UPLOADS}${RSA_OFFLINE_PROOF_FOLDER}/`;
-    booking.proof_of_transaction_url = booking.proof_of_transaction
-        ? `${process.env.DIR_UPLOADS}${RSA_OFFLINE_PROOF_FOLDER}/${booking.proof_of_transaction}`
-        : null;
-    booking.service_terms_condition_url = booking.service_terms_condition
-        ? `${process.env.DIR_UPLOADS}${RSA_OFFLINE_PROOF_FOLDER}/${booking.service_terms_condition}`
-        : null;
-    booking.booking_completed_by     = booking.driver_name;
-    booking.podId                    = booking.van_id || null;
-    const parsedVanData              = parseOfflineVanDataField(booking.van_data);
-    booking.van_data                 = parsedVanData;
-    booking.van_name                 = parsedVanData?.van_name
-        || parsedVanData?.pod_name
-        || booking.pod_name
-        || null;
+    const driverContact = [ booking.driver_country_code, booking.driver_mobile_no ].filter(Boolean).join('-');
+    const parsedVanData = parseOfflineVanDataField(booking.van_data);
+    const uploadPath = `${process.env.DIR_UPLOADS}${RSA_OFFLINE_PROOF_FOLDER}/`;
+
+    // Format booking details
+    Object.assign(booking, {
+        price            : Number(booking.price || 0).toFixed(2),
+        vehicle_make     : vehicleMake,
+        vehicle_model    : vehicleModelParts.join(', ') || null,
+        mobile_no        : booking.contact_no,
+        booking_source   : 'Offline',
+        rsa_data         : [ booking.rsa_name, driverContact ].filter(Boolean).join(','),
+        pickup_latitude  : null,
+        pickup_longitude : null,
+        parking_number   : null,
+        parking_floor    : null,
+        vehicle_id       : null,
+        current_percent  : booking.battery_level,
+
+        imageUrl             : uploadPath,
+        podId                : booking.van_id || null,
+        van_data             : parsedVanData,
+        booking_completed_by : booking.driver_name,
+        van_name             : parsedVanData?.van_name || parsedVanData?.pod_name || booking.pod_name || null,
+
+        proof_of_transaction_url: booking.proof_of_transaction
+            ? `${uploadPath}${booking.proof_of_transaction}` : null,
+
+        service_terms_condition_url: booking.service_terms_condition
+            ? `${uploadPath}${booking.service_terms_condition}` : null,
+
+    });
     if (booking.is_booking_completed === 'No') {
         booking.lead_status = booking.order_status;
     }
-
     return { booking, history };
 };
 
 export const bookingData = asyncHandler(async (req, resp) => {
     try {
         const { request_id } = req.body;
-        if (!request_id) {
-            return resp.json({ status : 0, code : 400, message : ['Booking ID is required.'] });
-        }
 
+        if (!request_id) return resp.json({ status: 0, code: 400, message: ['Booking ID is required.'] });
+        
+         
+        // 1. Fetch online booking
         const booking = await queryDB(`
-            SELECT 
-                request_id, rider_id, ${formatDateTimeInQuery(['created_at'])}, name, country_code, contact_no, order_status, pickup_address, pickup_latitude, pickup_longitude, ROUND(road_assistance.price/100, 2) AS price, parking_number, parking_floor, 
-                (select concat(rsa_name, ",", country_code, "-", mobile) from rsa where rsa.rsa_id = road_assistance.rsa_id) as rsa_data, vehicle_id, vehicle_data,
-                (select pod_name from pod_devices as pd where pd.pod_id = road_assistance.pod_id) as pod_name, current_percent
-            FROM 
-                road_assistance 
-            WHERE 
-                request_id = ?
-            LIMIT 1`, 
-        [request_id]);
+            SELECT
+                ra.request_id, ra.rider_id, ra.name, ra.country_code, ra.contact_no, ra.order_status,
+                ${formatDateTimeInQuery(['ra.created_at'])}, ROUND(ra.price / 100, 2) AS price,
+                ra.pickup_address, ra.pickup_latitude, ra.pickup_longitude,
+                ra.parking_number, ra.parking_floor, ra.vehicle_id, ra.vehicle_data, ra.current_percent,
+                CONCAT(r.rsa_name, ',', r.country_code, '-', r.mobile) AS rsa_data, pd.pod_name
+            FROM road_assistance AS ra
+            LEFT JOIN rsa AS r ON r.rsa_id = ra.rsa_id
+            LEFT JOIN pod_devices AS pd ON pd.pod_id = ra.pod_id
+            WHERE ra.request_id = ? LIMIT 1 `, [ request_id ]
+        );
+        // 2. Handle offline booking
         if (!booking) {
-            // Completed offline rows are listed with online bookings, so the same details call must resolve them.
             const offline = await loadOfflineBookingDetails(request_id);
+
             if (!offline || offline.booking.order_status !== 'PU') {
-                return resp.json({ status : 0, code : 404, message : ['Booking not found.'] });
+                return resp.json({ status: 0, code: 404, message: ['Booking not found.'] });
             }
             const history = offline.history.map((row) => ({
                 order_status : row.order_status,
@@ -716,70 +663,74 @@ export const bookingData = asyncHandler(async (req, resp) => {
                 rsa_name     : row.driver_name || offline.booking.rsa_name,
             }));
             return resp.json({
-                status  : 1,
-                code    : 200,
-                message : ["Booking details fetched successfully!"],
-                data : {
-                    booking  : offline.booking,
+                status: 1,
+                code: 200,
+                message: ['Booking details fetched successfully!'],
+                data: {
+                    booking: offline.booking,
                     history,
-                    feedBack : null,
-                },
+                    feedBack: null
+                }
             });
         }
-        booking.booking_source = 'Online'; 
-        if(booking.vehicle_data == '' || booking.vehicle_data == null) {
-            const vehicledata = await queryDB(`
-                SELECT                 
-                    vehicle_make, vehicle_model, vehicle_specification, emirates, vehicle_code, vehicle_number
-                FROM 
-                    riders_vehicles
-                WHERE 
-                    rider_id = ? and vehicle_id = ? 
-                LIMIT 1 `,
-            [ booking.rider_id, booking.vehicle_id ]);
-            if(vehicledata) {
-                booking.vehicle_data = vehicledata.vehicle_make + ", " + vehicledata.vehicle_model+ ", "+ vehicledata.vehicle_specification+ ", "+ vehicledata.emirates+ "-" + vehicledata.vehicle_code + "-"+ vehicledata.vehicle_number ;
-            }
+        // 3. Set online booking source
+        booking.booking_source = 'Online';
+
+        // 4. Execute independent queries in parallel
+        const [bookingHistory, feedBack, vehicleData] = await Promise.all([
+            db.execute(`
+                SELECT
+                    oh.order_status, oh.cancel_by, oh.cancel_reason AS reason, oh.rsa_id,
+                    ${formatDateTimeInQuery(['oh.created_at'])},
+                    oh.image, oh.remarks, r.rsa_name
+                FROM order_history AS oh
+                LEFT JOIN rsa AS r ON r.rsa_id = oh.rsa_id
+                WHERE oh.order_id = ? `, [ request_id ]
+            ),
+            queryDB(`
+                SELECT rating, description, ${formatDateTimeInQuery(['created_at'])}
+                FROM road_assistance_feedback
+                WHERE request_id = ?
+                LIMIT 1 `, [ request_id ]
+            ),
+            (!booking.vehicle_data && booking.vehicle_id)
+                ? queryDB(`
+                    SELECT
+                        vehicle_make, vehicle_model, vehicle_specification, emirates, vehicle_code, vehicle_number
+                    FROM riders_vehicles
+                    WHERE rider_id = ? AND vehicle_id = ?
+                    LIMIT 1 `, [booking.rider_id, booking.vehicle_id]
+                ) : Promise.resolve(null)
+        ]);
+        // 5. Format vehicle data if required
+        if (vehicleData) {
+            booking.vehicle_data = [
+                vehicleData.vehicle_make, vehicleData.vehicle_model, vehicleData.vehicle_specification,
+                `${vehicleData.emirates || ''}-${vehicleData.vehicle_code || ''}-${vehicleData.vehicle_number || ''}`
+            ].join(', ');
         }
-        const [bookingHistory] = await db.execute(`
-            SELECT 
-                order_status, cancel_by, cancel_reason as reason, rsa_id, ${formatDateTimeInQuery(['created_at'])}, image, remarks,   
-                (select rsa.rsa_name from rsa where rsa.rsa_id = order_history.rsa_id) as rsa_name
-            FROM 
-                order_history 
-            WHERE 
-                order_id = ?`, 
-            [request_id]
-        );
+        // 6. Format booking response
         booking.imageUrl = `${process.env.DIR_UPLOADS}road-assistance/`;
-        booking.price = booking.price.toFixed(2);
-        
-        const feedBack = await queryDB(`
-            SELECT 
-                rating, description, ${formatDateTimeInQuery(['created_at'])} 
-            FROM 
-                road_assistance_feedback 
-            WHERE 
-                request_id = ?
-            LIMIT 1`, 
-        [request_id]);
-        
+        booking.price    = Number(booking.price || 0).toFixed(2);
+        const [history]  = bookingHistory;
+
         return resp.json({
-            status  : 1,
-            code    : 200,
-            message : ["Booking details fetched successfully!"],
-            data : {
-                booking : booking,
-                history : bookingHistory,
+            status: 1,
+            code: 200,
+            message: ['Booking details fetched successfully!'],
+            data: {
+                booking,
+                history,
                 feedBack
-            }, 
+            }
         });
     } catch (error) {
         console.error('Error fetching booking details:', error);
-        return resp.json({ 
-            status  : 0, 
-            code    : 500, 
-            message : ['Error fetching booking details' ]
+
+        return resp.json({
+            status: 0,
+            code: 500,
+            message: ['Error fetching booking details']
         });
     }
 });
@@ -794,7 +745,6 @@ export const offlineRSABookingData = asyncHandler(async (req, resp) => {
         if (!offline) {
             return resp.json({ status : 0, code : 404, message : ['Booking not found.'] });
         }
-
         return resp.json({
             status  : 1,
             code    : 200,
@@ -817,18 +767,10 @@ export const offlineRSABookingData = asyncHandler(async (req, resp) => {
 });
 
 export const offlineRSABookingList = asyncHandler(async (req, resp) => {
-    const {
-        start_date,
-        end_date,
-        booking_start_date,
-        booking_end_date,
-        booking_completed_start_date,
-        booking_completed_end_date,
-        search_text = '',
-        status,
-        reason_for_non_conversion,
-        page_no,
-        rowSelected,
+    const { start_date, end_date, booking_start_date,
+        booking_end_date, booking_completed_start_date,
+        booking_completed_end_date, search_text = '',
+        status, reason_for_non_conversion, page_no, rowSelected,
     } = req.body;
 
     const whereFields    = ['order_status'];
@@ -844,7 +786,6 @@ export const offlineRSABookingList = asyncHandler(async (req, resp) => {
             whereOperators.push('=');
         }
     }
-
     const nonConversionFilter = normalizeNonConversionReason(reason_for_non_conversion);
     if (reason_for_non_conversion) {
         if (!nonConversionFilter) {
@@ -854,7 +795,6 @@ export const offlineRSABookingList = asyncHandler(async (req, resp) => {
         whereValues.push(nonConversionFilter);
         whereOperators.push('=');
     }
-
     if (start_date && end_date) {
         // Same created-at window as bookingList: start of day minus 4 hours through 19:59:59 UTC.
         const start = moment(`${start_date} 00:00:01`, "YYYY-MM-DD HH:mm:ss").subtract(4, "hours").format("YYYY-MM-DD HH:mm:ss");
@@ -864,7 +804,6 @@ export const offlineRSABookingList = asyncHandler(async (req, resp) => {
         whereValues.push(start, end);
         whereOperators.push('>=', '<=');
     }
-
     // booking_date / booking_completed_date are DATE columns — no UTC offset needed.
     if (booking_start_date && booking_end_date) {
         whereFields.push('booking_date', 'booking_date');
@@ -874,7 +813,6 @@ export const offlineRSABookingList = asyncHandler(async (req, resp) => {
         );
         whereOperators.push('>=', '<=');
     }
-
     if (booking_completed_start_date && booking_completed_end_date) {
         whereFields.push('booking_completed_date', 'booking_completed_date');
         whereValues.push(
@@ -883,26 +821,26 @@ export const offlineRSABookingList = asyncHandler(async (req, resp) => {
         );
         whereOperators.push('>=', '<=');
     }
-
+    const columns = `
+        DATE_FORMAT(ra.booking_date, '%Y-%m-%d') AS booking_date, ${formatDateTimeInQuery(['ra.created_at'])},
+        DATE_FORMAT(booking_completed_date, '%Y-%m-%d') AS booking_completed_date, 
+        ra.request_id, ra.customer_name AS name, ra.price, ra.order_status, h.driver_name, ra.mobile_no
+    `;
+    const offlineBookings = `(
+        SELECT ${columns}
+        FROM ${RSA_OFFLINE_BOOKING_TABLE} AS ra
+        LEFT JOIN ${RSA_OFFLINE_HISTORY_TABLE} AS h ON h.order_id = ra.request_id
+        LEFT JOIN rsa AS r ON r.rsa_id = ra.rsa_id
+        LEFT JOIN ${RSA_OFFLINE_INVOICE_TABLE} AS inv ON inv.request_id = ra.request_id
+    ) AS bookings`;
+    
     const result = await getPaginatedData({
-        tableName : RSA_OFFLINE_BOOKING_TABLE,
-        columns   : `request_id, rider_id, is_booking_completed, customer_name AS name, mobile_no AS contact_no, country_code, address AS pickup_address, emirates, location_link,
-            vehicle_data, battery_level, jump_start_required,
-            rsa_id,
-            (SELECT h.driver_name FROM ${RSA_OFFLINE_HISTORY_TABLE} AS h
-                WHERE h.order_id = ${RSA_OFFLINE_BOOKING_TABLE}.request_id ORDER BY h.id DESC LIMIT 1) AS driver_name,
-            (SELECT r.rsa_name FROM rsa AS r WHERE r.rsa_id = ${RSA_OFFLINE_BOOKING_TABLE}.rsa_id LIMIT 1) AS rsa_name,
-            price, order_status, payment_status, mode_of_payment, transaction_id, proof_of_transaction,
-            service_terms_condition,
-            DATE_FORMAT(booking_date, '%Y-%m-%d') AS booking_date,
-            DATE_FORMAT(booking_completed_date, '%Y-%m-%d') AS booking_completed_date,
-            cancellation_remarks, cancelled_by,
-            reason_for_non_conversion, lead_remarks,
-            ${formatDateTimeInQuery(['created_at'])},
-            (SELECT invoice_id FROM ${RSA_OFFLINE_INVOICE_TABLE} AS inv WHERE inv.request_id = ${RSA_OFFLINE_BOOKING_TABLE}.request_id LIMIT 1) AS invoice_id`,
-        liveSearchFields : ['request_id', 'customer_name', 'mobile_no'],
+        tableName : offlineBookings,
+        columns   : `request_id, name, driver_name, price, order_status, booking_date, booking_completed_date, mobile_no, created_at
+        `,
+        liveSearchFields : ['request_id', 'name', 'mobile_no'],
         liveSearchTexts  : [search_text, search_text, search_text],
-        sortColumn       : 'id',
+        sortColumn       : 'created_at',
         sortOrder        : 'DESC',
         page_no,
         limit            : rowSelected || 10,
@@ -910,7 +848,6 @@ export const offlineRSABookingList = asyncHandler(async (req, resp) => {
         whereValue       : whereValues,
         whereOperator    : whereOperators
     });
-
     return resp.json({
         status     : 1,
         code       : 200,
@@ -918,13 +855,14 @@ export const offlineRSABookingList = asyncHandler(async (req, resp) => {
         data       : result.data,
         total_page : result.totalPage,
         total      : result.total,
-        non_conversion_reason_options: RSA_OFFLINE_NON_CONVERSION_REASONS,
+        // non_conversion_reason_options: RSA_OFFLINE_NON_CONVERSION_REASONS,
     });
 });
 
 // Looks up an existing rider by mobile, then email, to autofill the offline RSA add form.
 export const offlineRSARiderLookup = asyncHandler(async (req, resp) => {
     const { mobile_no, email_id, emailId, country_code } = mergeParam(req);
+
     const mobileNo = toNullableText(mobile_no);
     const email    = toNullableText(email_id || emailId);
 
@@ -940,7 +878,6 @@ export const offlineRSARiderLookup = asyncHandler(async (req, resp) => {
             return resp.json({ status: 0, code: 422, message: emailErrors });
         }
     }
-
     const rider = await findRiderDetailsByMobileOrEmail(mobileNo, email);
     if (!rider) {
         return resp.json({
@@ -974,7 +911,7 @@ export const addOfflineRSABooking = asyncHandler(async (req, resp) => {
         price, vehicle_make, vehicle_model, battery_level, jump_start_required, payment_status, mode_of_payment,
         transaction_id, booking_status, lead_status = null, driver_name = null, booking_completed_by = null,
         driver_id = null, rsa_id = null,
-        booking_date = null, booking_completed_date = null, cancellation_remarks = null, is_booking_completed,
+        booking_date = null, booking_completed_date = null, booking_completed_time =null, cancellation_remarks = null, is_booking_completed,
         reason_for_non_conversion = null, lead_remarks = null, podId = null,
         van_id = null, vanId = null, pod_id = null,
     } = mergeParam(req);
@@ -990,18 +927,18 @@ export const addOfflineRSABooking = asyncHandler(async (req, resp) => {
 
     // Booking not completed: no field is mandatory, but at least mobile or email is needed to identify the customer later.
     if (isBookingNotCompleted) {
-        if (!mobileNo && !email) {
-            return resp.json({ status: 0, code: 422, message: ['mobile_no or email_id is required.'] });
+        if (!mobileNo ) { //&& !email
+            return resp.json({ status: 0, code: 422, message: ['mobile_no is required.'] }); //or email_id 
         }
-        if (email) {
-            const { isValid: emailValid, errors: emailErrors } = validateFields(
-                { email_id: email },
-                { email_id: ['email'] }
-            );
-            if (!emailValid) {
-                return resp.json({ status: 0, code: 422, message: emailErrors });
-            }
-        }
+        // if (email) {
+        //     const { isValid: emailValid, errors: emailErrors } = validateFields(
+        //         { email_id: email },
+        //         { email_id: ['email'] }
+        //     );
+        //     if (!emailValid) {
+        //         return resp.json({ status: 0, code: 422, message: emailErrors });
+        //     }
+        // }
     } else {
         const { isValid, errors } = validateFields({
             ...mergeParam(req),
@@ -1163,14 +1100,14 @@ export const addOfflineRSABooking = asyncHandler(async (req, resp) => {
                 'order_status', 'payment_status', 'mode_of_payment', 'rsa_id', 'transaction_id', 'proof_of_transaction',
                 'service_terms_condition',
                 'booking_date', 'booking_completed_date', 'cancellation_remarks', 'cancelled_by',
-                'reason_for_non_conversion', 'lead_remarks',
-            ],
+                'reason_for_non_conversion', 'lead_remarks', 'booking_completed_time'
+            ], //
             [
                 temporaryRequestId, rider_id, bookingCompleted, savedCustomerName, savedMobileNo, savedEmail, savedCountryCode, location_link || null, toNullableText(address),
                 savedEmirates, bookingPrice, jumpStart, batteryLevel, vehicleData, bookingPrice,
                 orderStatus, payment_status || 'Pending', modeOfPayment, driverInfo.rsa_id, transaction_id || null, proofOfTransaction, serviceTermsCondition,
                 bookingDate, completedDate, cancellationRemarks, cancelledBy,
-                savedNonConversionReason, savedLeadRemarks,
+                savedNonConversionReason, savedLeadRemarks, booking_completed_time
             ],
             savedVanId,
             savedVanData,
@@ -1182,7 +1119,7 @@ export const addOfflineRSABooking = asyncHandler(async (req, resp) => {
             connection = null;
             return resp.json({ status: 0, code: 500, message: ['Failed to create offline booking. Please try again.'] });
         }
-
+        // task queue lagega
         const request_id = buildOfflineRequestId(insert.insertId);
         await updateRecord(RSA_OFFLINE_BOOKING_TABLE, { request_id }, ['id'], [insert.insertId], connection);
 
@@ -1199,11 +1136,9 @@ export const addOfflineRSABooking = asyncHandler(async (req, resp) => {
             if (invoiceInsert.affectedRows === 0) {
                 throw new Error('Failed to create offline RSA invoice');
             }
-
             invoice_id = buildOfflineInvoiceId(invoiceInsert.insertId);
             await updateRecord(RSA_OFFLINE_INVOICE_TABLE, { invoice_id }, ['id'], [invoiceInsert.insertId], connection);
         }
-
         await insertRecord(RSA_OFFLINE_HISTORY_TABLE, [
             'order_id', 'rider_id', 'driver_name', 'rsa_id', 'order_status', 'remarks',
         ], [
@@ -1224,28 +1159,28 @@ export const addOfflineRSABooking = asyncHandler(async (req, resp) => {
             rider_id,
             logPrefix: 'addOfflineRSABooking',
         });
-
+        //// task queue khtm hoga
         return resp.json({
             status               : 1,
             code                 : 200,
             message              : ['Offline RSA booking added successfully!'],
             request_id,
-            rider_id,
-            is_booking_completed : bookingCompleted,
-            invoice_id,
-            order_status         : orderStatus,
-            rsa_id               : driverInfo.rsa_id,
-            driver_name            : driverInfo.driver_name,
-            proof_of_transaction      : proofOfTransaction,
-            service_terms_condition   : serviceTermsCondition,
-            booking_date              : bookingDate,
-            booking_completed_date    : completedDate,
-            cancellation_remarks      : cancellationRemarks,
-            cancelled_by              : cancelledBy,
-            reason_for_non_conversion : savedNonConversionReason,
-            lead_remarks              : savedLeadRemarks,
-            whatsapp_status,
-            whatsapp_campaign_id,
+            // rider_id,
+            // is_booking_completed : bookingCompleted,
+            // invoice_id,
+            // order_status         : orderStatus,
+            // rsa_id               : driverInfo.rsa_id,
+            // driver_name            : driverInfo.driver_name,
+            // proof_of_transaction      : proofOfTransaction,
+            // service_terms_condition   : serviceTermsCondition,
+            // booking_date              : bookingDate,
+            // booking_completed_date    : completedDate,
+            // cancellation_remarks      : cancellationRemarks,
+            // cancelled_by              : cancelledBy,
+            // reason_for_non_conversion : savedNonConversionReason,
+            // lead_remarks              : savedLeadRemarks,
+            // whatsapp_status,
+            // whatsapp_campaign_id,
         });
     } catch (error) {
         if (connection) {
@@ -1258,37 +1193,30 @@ export const addOfflineRSABooking = asyncHandler(async (req, resp) => {
 
 export const editOfflineRSABooking = asyncHandler(async (req, resp) => {
     const {
-        request_id, customer_name, mobile_no, email_id, emailId, country_code = '+971', location_link, address, emirates,
-        price, vehicle_make, vehicle_model, battery_level, jump_start_required, payment_status, mode_of_payment,
-        transaction_id, booking_status, lead_status = null, driver_name = null, booking_completed_by = null,
-        driver_id = null, rsa_id = null,
-        booking_date = null, booking_completed_date = null, cancellation_remarks = null, is_booking_completed,
-        reason_for_non_conversion = null, lead_remarks = null, podId=null,
+        request_id, customer_name, mobile_no, email_id, emailId, country_code = '+971', location_link, address, emirates, price, vehicle_make, vehicle_model, battery_level, jump_start_required, payment_status, mode_of_payment, transaction_id, booking_status, lead_status = null, driver_name = null, booking_completed_by = null, driver_id = null, rsa_id = null, booking_date = null, booking_completed_date = null, booking_completed_time =null, cancellation_remarks = null, is_booking_completed, reason_for_non_conversion = null, lead_remarks = null, podId=null,
         van_id = null, vanId = null, pod_id = null,
     } = mergeParam(req);
 
     const proofOfTransaction    = req.files?.['proof_of_transaction']?.[0]?.filename || null;
     const serviceTermsCondition = req.files?.['service_terms_condition']?.[0]?.filename || null;
-    const email              = toNullableText(email_id || emailId);
-    const mobileNo           = toNullableText(mobile_no);
+    const email                 = toNullableText(email_id || emailId);
+    const mobileNo              = toNullableText(mobile_no);
 
     if (!request_id) {
         return resp.json({ status: 0, code: 422, message: ['request_id is required.'] });
     }
-
     const existing = await queryDB(
-        `SELECT request_id, rider_id, mobile_no, email_id, is_booking_completed, order_status,
-                proof_of_transaction, service_terms_condition, van_id, van_data,
-                reason_for_non_conversion, lead_remarks
-         FROM ${RSA_OFFLINE_BOOKING_TABLE}
-         WHERE request_id = ?
-         LIMIT 1`,
-        [request_id]
+        `SELECT 
+            request_id, rider_id, mobile_no, email_id, is_booking_completed, order_status,
+            proof_of_transaction, service_terms_condition, van_id, van_data,
+            reason_for_non_conversion, lead_remarks
+        FROM ${RSA_OFFLINE_BOOKING_TABLE}
+        WHERE request_id = ?
+        LIMIT 1`, [ request_id ]
     );
     if (!existing) {
         return resp.json({ status: 0, code: 404, message: ['Offline booking not found.'] });
     }
-
     // Not sent by older clients — keep the stored value. No -> Yes is allowed; Yes -> No is not (rider already created).
     const existingBookingCompleted = existing.is_booking_completed || 'Yes';
     const bookingCompleted = parseBookingCompletedFlag(is_booking_completed) || existingBookingCompleted;
@@ -1299,18 +1227,18 @@ export const editOfflineRSABooking = asyncHandler(async (req, resp) => {
 
     // Booking not completed: no field is mandatory, but at least mobile or email is needed to identify the customer later.
     if (isBookingNotCompleted) {
-        if (!mobileNo && !email) {
-            return resp.json({ status: 0, code: 422, message: ['mobile_no or email_id is required.'] });
+        if (!mobileNo ) { //&& !email
+            return resp.json({ status: 0, code: 422, message: ['mobile_no is required.'] }); //or email_id
         }
-        if (email) {
-            const { isValid: emailValid, errors: emailErrors } = validateFields(
-                { email_id: email },
-                { email_id: ['email'] }
-            );
-            if (!emailValid) {
-                return resp.json({ status: 0, code: 422, message: emailErrors });
-            }
-        }
+        // if (email) {
+        //     const { isValid: emailValid, errors: emailErrors } = validateFields(
+        //         { email_id: email },
+        //         { email_id: ['email'] }
+        //     );
+        //     if (!emailValid) {
+        //         return resp.json({ status: 0, code: 422, message: emailErrors });
+        //     }
+        // }
     } else {
         const { isValid, errors } = validateFields({
             ...mergeParam(req),
@@ -1397,7 +1325,6 @@ export const editOfflineRSABooking = asyncHandler(async (req, resp) => {
             message : ['rsa_id (driver) is required when booking status is Completed (PU).'],
         });
     }
-
     const resolvedVanId = resolveOfflineVanIdFromRequest({ podId, pod_id, van_id, vanId })
         || resolveOfflineVanId(existing?.van_id);
     if (isCompleted && !resolvedVanId) {
@@ -1493,27 +1420,26 @@ export const editOfflineRSABooking = asyncHandler(async (req, resp) => {
                 await linkUnassignedOfflineBookings(rider_id, mobileNo, email, connection);
             }
         }
-
         const update = await updateOfflineBookingRow({
             rider_id,
-            is_booking_completed  : bookingCompleted,
-            customer_name         : savedCustomerName,
-            mobile_no             : savedMobileNo,
-            email_id              : savedEmail,
-            country_code          : savedCountryCode,
-            location_link         : location_link || null,
-            address               : toNullableText(address),
-            emirates              : savedEmirates,
-            price                 : bookingPrice,
-            jump_start_required   : jumpStart,
-            battery_level         : batteryLevel,
-            vehicle_data          : vehicleData,
-            booking_price         : bookingPrice,
-            order_status          : orderStatus,
-            payment_status        : payment_status || 'Pending',
-            mode_of_payment       : modeOfPayment,
-            rsa_id                 : driverInfo.rsa_id,
-            transaction_id         : transaction_id || null,
+            is_booking_completed      : bookingCompleted,
+            customer_name             : savedCustomerName,
+            mobile_no                 : savedMobileNo,
+            email_id                  : savedEmail,
+            country_code              : savedCountryCode,
+            location_link             : location_link || null,
+            address                   : toNullableText(address),
+            emirates                  : savedEmirates,
+            price                     : bookingPrice,
+            jump_start_required       : jumpStart,
+            battery_level             : batteryLevel,
+            vehicle_data              : vehicleData,
+            booking_price             : bookingPrice,
+            order_status              : orderStatus,
+            payment_status            : payment_status || 'Pending',
+            mode_of_payment           : modeOfPayment,
+            rsa_id                    : driverInfo.rsa_id,
+            transaction_id            : transaction_id || null,
             proof_of_transaction      : savedProof,
             service_terms_condition   : savedServiceTerms,
             booking_date              : bookingDate,
@@ -1524,6 +1450,7 @@ export const editOfflineRSABooking = asyncHandler(async (req, resp) => {
             lead_remarks              : savedLeadRemarks,
             van_id                    : savedVanId,
             van_data                  : savedVanData,
+            booking_completed_time
         }, request_id, connection);
 
         if (update.affectedRows === 0) {
@@ -1571,7 +1498,6 @@ export const editOfflineRSABooking = asyncHandler(async (req, resp) => {
                 await updateRecord(RSA_OFFLINE_INVOICE_TABLE, { rider_id }, ['request_id'], [request_id], connection);
             }
         }
-
         const statusChanged = existing.order_status !== orderStatus;
         const latestHistory = await queryDB(
             `SELECT id, driver_name, rsa_id FROM ${RSA_OFFLINE_HISTORY_TABLE}
@@ -2030,6 +1956,7 @@ export const failedRSABookingList = async (req, resp) => {
         return resp.json({ status: 0, message: 'Error fetching charger booking lists' });
     }
 };
+
 export const failedRSABookingDetails = async (req, resp) => {
     try {
         const { booking_id } = req.body;

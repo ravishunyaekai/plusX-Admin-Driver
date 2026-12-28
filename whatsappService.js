@@ -40,21 +40,17 @@ const resolveExtension = (filePath, fallback = 'jpg') => {
 const resolveTemplateMedia = (mediaPathEnvKey = 'WHATSAPP_TEMPLATE_MEDIA_PATH') => {
     const dedicatedKey = mediaPathEnvKey && mediaPathEnvKey !== 'WHATSAPP_TEMPLATE_MEDIA_PATH';
     const mediaPath = dedicatedKey
-        ? process.env[mediaPathEnvKey]
-        : process.env.WHATSAPP_TEMPLATE_MEDIA_PATH;
+        ? process.env[mediaPathEnvKey] : process.env.WHATSAPP_TEMPLATE_MEDIA_PATH;
 
     if (!mediaPath) {
         throw new Error(`Missing WhatsApp configuration: ${dedicatedKey ? mediaPathEnvKey : 'WHATSAPP_TEMPLATE_MEDIA_PATH'}`);
     }
-
     const configuredPath = path.isAbsolute(mediaPath)
-        ? mediaPath
-        : path.resolve(__dirname, mediaPath);
+        ? mediaPath : path.resolve(__dirname, mediaPath);
 
     if (!fs.existsSync(configuredPath)) {
         throw new Error(`WhatsApp template media not found at ${mediaPathEnvKey}: ${configuredPath}`);
     }
-
     return {
         filePath  : configuredPath,
         extension : resolveExtension(configuredPath),
@@ -62,46 +58,31 @@ const resolveTemplateMedia = (mediaPathEnvKey = 'WHATSAPP_TEMPLATE_MEDIA_PATH') 
 };
 
 // Sends a MessageBot template; omit templateId for the default, or pass templateId and mediaPathEnvKey for another template.
-export const sendAppDownloadWhatsApp = async ({
-    customerName,
-    countryCode,
-    mobile,
-    campaignName,
-    sample,
-    templateId,
-    mediaPathEnvKey,
-} = {}) => {
-    const {
-        WHATSAPP_API_TOKEN,
-        WHATSAPP_TEMPLATE_ID,
-        WHATSAPP_API_BASE_URL,
-    } = process.env;
+export const sendAppDownloadWhatsApp = async ({ customerName, countryCode, mobile, campaignName,
+    sample, templateId, mediaPathEnvKey } = {}) => {
+
+    const { WHATSAPP_API_TOKEN, WHATSAPP_TEMPLATE_ID, WHATSAPP_API_BASE_URL } = process.env;
 
     const resolvedTemplateId = templateId || WHATSAPP_TEMPLATE_ID;
     const requiredConfig = {
         WHATSAPP_API_TOKEN,
-        WHATSAPP_TEMPLATE_ID: resolvedTemplateId,
+        WHATSAPP_TEMPLATE_ID : resolvedTemplateId,
         WHATSAPP_API_BASE_URL,
     };
-    const missingConfig = Object.entries(requiredConfig)
-        .filter(([, value]) => !value)
-        .map(([key]) => key);
+    const missingConfig = Object.entries(requiredConfig).filter(([, value]) => !value).map(([key]) => key);
 
     if (missingConfig.length) {
         throw new Error(`Missing WhatsApp configuration: ${missingConfig.join(', ')}`);
     }
-
     const recipient = normalizeWhatsAppNumber(countryCode, mobile);
-    const media = resolveTemplateMedia(mediaPathEnvKey);
+    const media     = resolveTemplateMedia(mediaPathEnvKey);
 
     const form = new FormData();
     form.append('ApiToken', WHATSAPP_API_TOKEN.trim());
     form.append('TemplateId', String(resolvedTemplateId).trim());
     form.append('QuickNumber', recipient);
-    form.append(
-        'CampaignName',
-        (campaignName || DEFAULT_CAMPAIGN_NAME).toString().slice(0, 100)
-    );
+    form.append( 'CampaignName', (campaignName || DEFAULT_CAMPAIGN_NAME).toString().slice(0, 100) );
+
     form.append('TemplateFile', fs.createReadStream(media.filePath), {
         filename : path.basename(media.filePath),
     });
@@ -111,9 +92,8 @@ export const sendAppDownloadWhatsApp = async ({
     if (sample !== undefined && sample !== null && String(sample).trim() !== '') {
         form.append('Sample', String(sample).trim());
     }
-
     const baseUrl = String(WHATSAPP_API_BASE_URL).replace(/\/$/, '');
-    const url = `${baseUrl}${WHATSAPP_SEND_PATH}`;
+    const url     = `${baseUrl}${WHATSAPP_SEND_PATH}`;
 
     const response = await axios.post(url, form, {
         headers          : form.getHeaders(),
@@ -121,52 +101,40 @@ export const sendAppDownloadWhatsApp = async ({
         maxBodyLength    : Infinity,
         maxContentLength : Infinity,
     });
-
-    const data = response.data || {};
-    const isSuccess = data.IsSuccess ?? data.isSuccess;
+    const data             = response.data || {};
+    const isSuccess        = data.IsSuccess ?? data.isSuccess;
     const errorDescription = data.ErrorDescription || data.errorDescription || null;
-    const campaignId = data.ReturnData ?? data.returnData ?? null;
+    const campaignId       = data.ReturnData ?? data.returnData ?? null;
 
     // MessageBot returns IsSuccess=true with ErrorCode 40 ("Message Accepted").
     if (!isSuccess) {
         throw new Error(errorDescription || 'WhatsApp send failed');
     }
-
-    return {
-        recipient,
-        campaignId,
-        customerName : customerName || null,
-        templateId : String(resolvedTemplateId).trim(),
-        errorCode  : data.ErrorCode ?? data.errorCode ?? null,
-        description: errorDescription,
-    };
+    return { campaignId } ;
+        // recipient,
+    //     campaignId,
+    //     // customerName : customerName || null,
+    //     // templateId   : String(resolvedTemplateId).trim(),
+    //     // errorCode    : data.ErrorCode ?? data.errorCode ?? null,
+    //     // description  : errorDescription,
+    // };
 };
 
 // Sends once per mobile in the given table, then sets whatsapp_sent = 1 on that record.
 export const sendAppDownloadWhatsAppOnceByMobile = async ({
-    tableName,
-    recordIdField,
-    recordId,
-    customerName,
-    countryCode,
-    mobile,
-    campaignName,
-    sample,
-    templateId,
-    mediaPathEnvKey,
+    tableName, recordIdField, recordId, customerName, countryCode, mobile,
+    campaignName, sample, templateId, mediaPathEnvKey,
 } = {}) => {
+
     if (!tableName || !recordIdField || !recordId) {
         throw new Error('tableName, recordIdField and recordId are required');
     }
-
     const existing = await queryDB(
         `SELECT ${recordIdField} AS record_id, whatsapp_campaign_id
-         FROM ${tableName}
-         WHERE mobile_no = ? AND whatsapp_sent = 1
-         LIMIT 1`,
-        [mobile]
+        FROM ${tableName}
+        WHERE mobile_no = ? AND whatsapp_sent = 1
+        LIMIT 1`, [ mobile ]
     );
-
     if (existing) {
         return {
             skipped    : true,
@@ -176,25 +144,18 @@ export const sendAppDownloadWhatsAppOnceByMobile = async ({
             recordId   : existing.record_id || null,
         };
     }
-
     const result = await sendAppDownloadWhatsApp({
-        customerName,
-        countryCode,
-        mobile,
-        campaignName,
-        sample,
-        templateId,
-        mediaPathEnvKey,
+        customerName, countryCode, mobile, campaignName, sample, templateId, mediaPathEnvKey,
     });
-
-    await updateRecord(tableName, {
+    const updtObj = {
         whatsapp_sent        : 1,
         whatsapp_campaign_id : result.campaignId != null ? String(result.campaignId) : null,
-    }, [recordIdField], [recordId]);
+    }
+    await updateRecord(tableName, updtObj, [recordIdField], [recordId] );
 
     return {
         skipped : false,
         status  : 'accepted',
-        ...result,
+        // ...result,
     };
 };

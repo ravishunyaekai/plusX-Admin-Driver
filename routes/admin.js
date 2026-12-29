@@ -66,8 +66,6 @@ import {
     partnerCustomerEdit,
     partnerCustomerRiderLookup,
 } from '../controller/admin/PartnerChargerCustomerController.js';
- 
-import { offlinePODBookingList, offlinePODBookingData, offlinePODRiderLookup, addOfflinePODBooking, editOfflinePODBooking, offlineMasterList} from "../controller/admin/PortableChargingOfflineLeads.js";
 
 import {
     partnerCustomerSearch,

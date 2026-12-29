@@ -26,10 +26,11 @@ export const chargerBookingList = async (req, resp) => {
 
         const combinedBookings = `(
             SELECT
-                pcb.booking_id, pcb.rider_id, pcb.user_name, pcb.status, pcb.address_alert, pcb.rescheduled_booking, r.rsa_name,
-                DATE_FORMAT( CONVERT_TZ(pcb.slot_date, 'UTC', 'Asia/Dubai'), '%Y-%m-%d' ) AS slot_date,
+                pcb.booking_id, pcb.rider_id, pcb.user_name, 
+                pcb.status, pcb.address_alert, pcb.rescheduled_booking, r.rsa_name,
+                DATE_FORMAT( pcb.slot_date, '%Y-%m-%d' ) AS slot_date,
                 CONCAT(pcb.slot_date, ' ', pcb.slot_time) AS slot_time,
-                DATE_FORMAT( CONVERT_TZ(pcb.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, pcb.area,
+                DATE_FORMAT( CONVERT_TZ(pcb.created_at, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, pcb.area, pcb.contact_no,
                 JSON_UNQUOTE( JSON_EXTRACT(pcb.package_data, '$.package_id') ) AS package_id, pod_id
 
             FROM portable_charger_booking pcb
@@ -40,30 +41,27 @@ export const chargerBookingList = async (req, resp) => {
 
             SELECT
                 b.request_id AS booking_id, b.rider_id, b.customer_name AS user_name,
-                b.order_status AS status,
-                NULL AS address_alert,
-                NULL AS rescheduled_booking,
-                r.rsa_name,
-                b.booking_date AS slot_date,
-                CONCAT(b.booking_date, ' ', b.booking_completed_time) AS slot_time,
-                
-                DATE_FORMAT( CONVERT_TZ(b.booking_date, 'UTC', 'Asia/Dubai'), '%Y-%m-%d %H:%i:%s' ) AS created_at, b.emirates AS area,
+                b.order_status AS status, NULL AS address_alert, NULL AS rescheduled_booking, r.rsa_name, 
+                b.booking_date AS slot_date, 
+                b.booking_completed_time AS slot_time,
+                DATE_FORMAT( b.booking_date, '%Y-%m-%d' ) AS created_at, 
+                b.emirates AS area, b.mobile_no AS contact_no,
                 JSON_UNQUOTE( JSON_EXTRACT(b.package_data, '$.package_id') ) AS package_id,
                 JSON_UNQUOTE( JSON_EXTRACT(b.van_data, '$.pod_id') ) AS pod_id
             FROM ${OFFLINE_BOOKING_TABLE} b
             LEFT JOIN rsa r ON r.rsa_id = b.rsa_id
             WHERE b.order_status = 'PU'
-        ) AS bookings`
+        ) AS bookings` //contact_no, mobile_no
 
         const params = {
             tableName : combinedBookings,
-            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, rsa_name, slot_time, slot_date, created_at, area, package_id, pod_id`,
+            columns   : `booking_id, rider_id, user_name, status, address_alert, rescheduled_booking, rsa_name, slot_time, slot_date, created_at, area, package_id, pod_id, contact_no`,
             sortColumn : 'slot_date DESC, slot_time ASC',
             sortOrder  : '',
             page_no,
             limit            : rowSelected,
-            liveSearchFields : ['booking_id', 'user_name' ],
-            liveSearchTexts  : [search_text, search_text ],
+            liveSearchFields : ['booking_id', 'user_name', 'contact_no'],
+            liveSearchTexts  : [search_text, search_text, search_text ],
             whereField       : ['status'],
             whereValue       : ['PNR'],
             whereOperator    : ["!="]
@@ -316,7 +314,7 @@ export const invoiceDetails = async (req, resp) => {
             SELECT
                 pci.invoice_id, pci.invoice_date, 'aed' AS currency,
                 rs.customer_name AS name, rs.request_id, rs.battery_level AS current_percent,
-                rs.price AS booking_amount, rs.booking_price
+                rs.price AS booking_amount, rs.booking_price, pci.price_details
             FROM ${OFFLINE_INVOICE_TABLE} AS pci
             LEFT JOIN ${OFFLINE_BOOKING_TABLE} AS rs ON rs.request_id = pci.request_id
             WHERE pci.invoice_id = ?
@@ -325,14 +323,15 @@ export const invoiceDetails = async (req, resp) => {
         if (!data) return resp.json({ status: 0, code: 404, message: ["Invoice not found!"] });
 
         data.booking_source = 'Offline';
+        data.kw             = data.price_details.kw_consume; 
 
-        data.kw          = 0;
-        data.kw_dewa_amt = 0;
-        data.kw_cpo_amt  = 0;
-        data.delv_charge = 0;
-        data.dis_price   = 0;
-        data.t_vat_amt   = 0;
-        data.price       = Number(data.booking_price ?? data.booking_amount ?? 0);
+        data.kw_dewa_amt = data.price_details.kw_dewa_amt; 
+        data.kw_cpo_amt  = data.price_details.kw_cpo_amt; 
+        data.delv_charge = data.price_details.delivry_charge;
+        
+        data.dis_price  = data.price_details.discount_amt;
+        data.t_vat_amt  = data.price_details.vat_amount;  
+        data.price      = data.price_details.total_price ; 
         
         data.price_details = {};
 

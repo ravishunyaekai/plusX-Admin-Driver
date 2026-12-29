@@ -69,7 +69,7 @@ const buildOfflineInvoiceId = (rowId) => `INVPCO-${String(rowId).padStart(2, '0'
 
 // Sends the app-download WhatsApp once per mobile for Completed bookings of new riders only.
 const sendOfflineBookingWhatsApp = async ({
-    isCompleted, isNewRider, request_id, customer_name, country_code, mobile_no, rider_id, logPrefix,
+    isCompleted, isNewRider, request_id, customer_name, country_code, mobile_no, rider_id, logPrefix, templateId, mediaPathEnvKey
 }) => {
     let whatsapp_status      = 'not_applicable';
     let whatsapp_campaign_id = null;
@@ -85,20 +85,23 @@ const sendOfflineBookingWhatsApp = async ({
             customerName   : customer_name,
             countryCode    : country_code || '+971',
             mobile         : mobile_no,
-            campaignName   : `RSA_Offline_${request_id}`,
+            campaignName   : `Home_Charging_Offline_${request_id}`,
+            templateId     : templateId, 
+            mediaPathEnvKey : mediaPathEnvKey
         });
-        whatsapp_status = whatsappResult.status;
-        whatsapp_campaign_id = whatsappResult?.campaignId ?? null;
+        // whatsapp_status      = whatsappResult.status;
+        // whatsapp_campaign_id = whatsappResult?.campaignId ?? null;
+
     } catch (whatsappError) {
-        whatsapp_status = 'failed';
-        console.error(`[${logPrefix}] WhatsApp message failed:`, {
+        // whatsapp_status = 'failed';
+        console.log(`[${logPrefix}] WhatsApp message failed:`, {
             request_id,
             rider_id,
             isNewRider,
             error: whatsappError.response?.data || whatsappError.message,
         });
     }
-    return { whatsapp_status, whatsapp_campaign_id };
+    return true; //{ whatsapp_status, whatsapp_campaign_id };
 };
 
 const toYesNo = (value) => ([true, 1, '1', 'true', 'yes', 'Yes', 'YES'].includes(value) ? 'Yes' : 'No');
@@ -167,7 +170,6 @@ const buildOfflineVanDataJson = async (vanPodId, connection = null) => {
     });
 };
 
-
 const isUnknownColumnError = (error, columnName) => {
     const msg = String(error?.message || error);
     return msg.includes('Unknown column') && msg.includes(columnName);
@@ -192,22 +194,6 @@ const insertOfflineBookingRow = async (baseColumns, baseValues, savedVanId, save
         }
         if (isUnknownColumnError(error, 'van_id')) {
             return await insertRecord(RSA_OFFLINE_BOOKING_TABLE, baseColumns, baseValues, connection);
-        }
-        throw error;
-    }
-};
-
-const updateRoadAssistanceBookingRow = async (updates, request_id) => {
-    try {
-        return await updateRecord('road_assistance', updates, ['request_id'], [request_id]);
-    } catch (error) {
-        if (isUnknownColumnError(error, 'van_data')) {
-            const { van_data: _omit, ...rest } = updates;
-            return await updateRecord('road_assistance', rest, ['request_id'], [request_id]);
-        }
-        if (isUnknownColumnError(error, 'van_id')) {
-            const { van_id: _v, van_data: _d, ...rest } = updates;
-            return await updateRecord('road_assistance', rest, ['request_id'], [request_id]);
         }
         throw error;
     }
@@ -319,35 +305,25 @@ const RSA_OFFLINE_PROOF_FOLDER = 'pod-offline-proof';
 const RIDER_EMAIL_CONFLICT_MSG = 'Email already exists';
 
 // Finds a rider by mobile or creates one; returns emailConflict when that email belongs to another mobile.
-const findOrCreateRiderByMobile = async ({
-    mobile,
-    country_code,
-    customer_name,
-    email,
-    emirates,
+const findOrCreateRiderByMobile = async ({ mobile, country_code, customer_name, email, emirates,
 }, connection = null) => {
     const existing = await queryDB(
-        `SELECT rider_id FROM riders WHERE rider_mobile = ? LIMIT 1`,
-        [mobile],
-        connection
+        `SELECT rider_id FROM riders WHERE rider_mobile = ? LIMIT 1`, [mobile], connection
     );
-
     const riderEmail = email || null;
     if (riderEmail) {
         const emailTaken = await queryDB(
             `SELECT rider_id FROM riders WHERE rider_email = ? AND rider_id != ? LIMIT 1`,
-            [riderEmail, existing?.rider_id || ''],
-            connection
+            [riderEmail, existing?.rider_id || ''], connection
         );
         if (emailTaken?.rider_id) {
-            return { emailConflict: true };
+            return { rider_id: emailTaken.rider_id, isNewRider: false };
+            // return { emailConflict: true };
         }
     }
-
     if (existing?.rider_id) {
         return { rider_id: existing.rider_id, isNewRider: false };
     }
-
     const nameParts = String(customer_name || '').trim().split(/\s+/).filter(Boolean);
     const firstName = nameParts[0] || 'Customer';
     const lastName  = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
@@ -364,7 +340,6 @@ const findOrCreateRiderByMobile = async ({
         if (!insert?.insertId) {
             throw new Error('Failed to create rider for offline booking');
         }
-
         const riderId = 'ER' + String(insert.insertId).padStart(4, '0');
         await updateRecord('riders', { rider_id: riderId }, ['id'], [insert.insertId], connection);
         return { rider_id: riderId, isNewRider: true };
@@ -372,8 +347,7 @@ const findOrCreateRiderByMobile = async ({
         // Concurrent create for same mobile — re-read and use that rider_id.
         const raced = await queryDB(
             `SELECT rider_id FROM riders WHERE rider_mobile = ? LIMIT 1`,
-            [mobile],
-            connection
+            [mobile], connection
         );
         if (raced?.rider_id) {
             return { rider_id: raced.rider_id, isNewRider: false };
@@ -478,18 +452,7 @@ const linkUnassignedOfflineBookings = async (rider_id, mobile, email, connection
     }
 };
 
-const parsePriceDetails = (value) => {
-    if (!value) return {};
-    if (typeof value === 'object') return value;
-    try {
-        return JSON.parse(value) || {};
-    } catch {
-        return {};
-    }
-};
-
 // Shared offline booking payload. The dedicated offline details API and the main booking details API both use it.
-  
 const loadOfflineBookingDetails = async (request_id) => {
     const [booking, [history]] = await Promise.all([
         queryDB(`
@@ -566,7 +529,6 @@ const loadOfflineBookingDetails = async (request_id) => {
     }
     return { booking, history };
 };
-
 
 export const offlinePODBookingData = asyncHandler(async (req, resp) => {
     try {
@@ -724,11 +686,7 @@ export const offlinePODRiderLookup = asyncHandler(async (req, resp) => {
 export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
     const {
         customer_name, mobile_no, email_id, emailId, country_code = '+971', location_link, address, emirates,
-        price, vehicle_make, vehicle_model, battery_level, jump_start_required, payment_status, mode_of_payment,
-        transaction_id, booking_status, lead_status = null, driver_name = null, booking_completed_by = null,
-        driver_id = null, rsa_id = null,
-        booking_date = null, booking_completed_date = null, booking_completed_time =null, cancellation_remarks = null, is_booking_completed,
-        reason_for_non_conversion = null, lead_remarks = null, podId = null,
+        price, vehicle_make, vehicle_model, battery_level, jump_start_required, payment_status, mode_of_payment, transaction_id, booking_status, lead_status = null, driver_name = null, booking_completed_by = null, driver_id = null, rsa_id = null, booking_date = null, booking_completed_date = null, booking_completed_time =null, cancellation_remarks = null, is_booking_completed, reason_for_non_conversion = null, lead_remarks = null, podId = null,
         van_id = null, vanId = null, pod_id = null, package_id=null
     } = mergeParam(req);
 
@@ -741,20 +699,10 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
     const bookingCompleted      = parseBookingCompletedFlag(is_booking_completed) || 'Yes';
     const isBookingNotCompleted = bookingCompleted === 'No';
 
-    // Booking not completed: no field is mandatory, but at least mobile or email is needed to identify the customer later.
     if (isBookingNotCompleted) {
-        if (!mobileNo && !email) {
-            return resp.json({ status: 0, code: 422, message: ['mobile_no or email_id is required.'] });
+        if (!mobileNo) { //&& !email
+            return resp.json({ status: 0, code: 422, message: ['mobile_no is required.'] });
         }
-        // if (email) {
-        //     const { isValid: emailValid, errors: emailErrors } = validateFields(
-        //         { email_id: email },
-        //         { email_id: ['email'] }
-        //     );
-        //     if (!emailValid) {
-        //         return resp.json({ status: 0, code: 422, message: emailErrors });
-        //     }
-        // }
     } 
     else {
         const { isValid, errors } = validateFields({
@@ -784,7 +732,6 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
     if (!orderStatus) {
         return resp.json({ status: 0, code: 422, message: [RSA_OFFLINE_STATUS_ALLOWED_MSG] });
     }
-    
     if (!isBookingNotCompleted && orderStatus === 'NC') {
         return resp.json({
             status  : 0,
@@ -802,9 +749,9 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
         });
     }
     const {
-        error: leadDetailsError,
-        reason_for_non_conversion: savedNonConversionReason,
-        lead_remarks: savedLeadRemarks,
+        error                     : leadDetailsError,
+        reason_for_non_conversion : savedNonConversionReason,
+        lead_remarks              : savedLeadRemarks,
     } = resolveOfflineLeadDetails({
         orderStatus,
         isBookingNotCompleted,
@@ -842,7 +789,7 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
             message : ['Van ID (podId) is required when booking status is Completed (PU).'],
         });
     }
-    const bookingPrice  = toNullableText(price) === null ? 0 : Number(price);
+    const bookingPrice  = toNullableText(price) === null ? 0 : Number(price); //ispe logic lagana
     const batteryLevel  = toNullableText(battery_level) === null ? 0 : battery_level;
     const jumpStart     = toYesNo(jump_start_required);
     const vehicleData   = buildVehicleData(vehicle_make, vehicle_model);
@@ -850,9 +797,9 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
     const savedVanId    = isBookingNotCompleted ? null : resolvedVanId;
 
     let packageData = null;
-    if(package_id){
+    if(package_id){ //, price_per_unit, service_fee, description
         const packageObj = await queryDB(`
-            SELECT package_id, package_name, charging_capacity, price, price_per_unit, service_fee, description
+            SELECT package_id, package_name, charging_capacity, price
             FROM portable_charger_charging_packages
             WHERE package_id = ? AND status = 1 AND is_deleted = 0 AND order_id IS NULL`, [package_id]
         );
@@ -869,10 +816,9 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
             connection = null;
             return resp.json({ status: 0, code: 422, message: ['Invalid RSA driver selected.'] });
         }
-
         const savedVanData = isBookingNotCompleted
-            ? null
-            : await buildOfflineVanDataJson(savedVanId, connection);
+            ? null : await buildOfflineVanDataJson(savedVanId, connection);
+
         if (isCompleted && savedVanId && !savedVanData) {
             await rollbackTransaction(connection);
             connection = null;
@@ -910,17 +856,21 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
                 email,
                 emirates,
             }, connection);
-            if (riderResult.emailConflict) {
-                await rollbackTransaction(connection);
-                connection = null;
-                return resp.json({ status: 0, code: 422, message: [RIDER_EMAIL_CONFLICT_MSG] });
-            }
+            // if (riderResult.emailConflict) {
+            //     await rollbackTransaction(connection);
+            //     connection = null;
+            //     return resp.json({ status: 0, code: 422, message: [RIDER_EMAIL_CONFLICT_MSG] });
+            // }
             ({ rider_id, isNewRider } = riderResult);
 
             if (isNewRider) {
                 await linkUnassignedOfflineBookings(rider_id, mobileNo, email, connection);
             }
         }
+
+        const vatAmt     = Math.floor(( bookingPrice ) * 5) / 100;    
+        const totalPrice = Math.floor( bookingPrice + vatAmt  );
+
         const temporaryRequestId = `PCBO-${generateUniqueId({ length: 12 })}`;
         const insert = await insertOfflineBookingRow(
             [
@@ -932,7 +882,7 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
                 'reason_for_non_conversion', 'lead_remarks', 'package_data', 'booking_completed_time'
             ], [
                 temporaryRequestId, rider_id, bookingCompleted, savedCustomerName, savedMobileNo, savedEmail, savedCountryCode, location_link || null, toNullableText(address),
-                savedEmirates, bookingPrice, jumpStart, batteryLevel, vehicleData, bookingPrice,
+                savedEmirates, totalPrice, jumpStart, batteryLevel, vehicleData, bookingPrice,
                 orderStatus, payment_status || 'Pending', modeOfPayment, driverInfo.rsa_id, transaction_id || null, proofOfTransaction, serviceTermsCondition,
                 bookingDate, completedDate, cancellationRemarks, cancelledBy,
                 savedNonConversionReason, savedLeadRemarks, packageData, booking_completed_time
@@ -954,13 +904,15 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
 
             let invoice_id = null;
             if (isCompleted) {
-                // const price_details = await makeInvoicePriceDetails(bookingPrice, 0, packageData);
+
+                const price_details      = await makeInvoicePriceDetails(packageData); //bookingPrice, 0, 
                 const temporaryInvoiceId = `TMP-${generateUniqueId({ length: 12 })}`;
+
                 const invoiceInsert = await insertRecord(RSA_OFFLINE_INVOICE_TABLE, [
-                    'invoice_id', 'request_id', 'rider_id', 'amount', 'transaction_id', 'payment_status', 'invoice_date',  
+                    'invoice_id', 'request_id', 'rider_id', 'amount', 'transaction_id', 'payment_status', 'invoice_date', 'price_details'
                 ], [
-                    temporaryInvoiceId, request_id, rider_id, bookingPrice, transaction_id || null,
-                    payment_status || 'Pending', moment().format('YYYY-MM-DD HH:mm:ss'),
+                    temporaryInvoiceId, request_id, rider_id, totalPrice, transaction_id || null,
+                    payment_status || 'Pending', moment().format('YYYY-MM-DD HH:mm:ss'), price_details
                 ], connection);
 
                 if (invoiceInsert.affectedRows === 0) {
@@ -969,7 +921,6 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
                     return resp.json({ status: 0, code: 500, message: ['Failed to create offline RSA invoice'] });
                     // throw new Error('');
                 }
-
                 invoice_id = buildOfflineInvoiceId(invoiceInsert.insertId);
                 await updateRecord(RSA_OFFLINE_INVOICE_TABLE, { invoice_id }, ['id'], [invoiceInsert.insertId], connection);
             }
@@ -986,7 +937,9 @@ export const addOfflinePODBooking = asyncHandler(async (req, resp) => {
             // const { whatsapp_status, whatsapp_campaign_id } = 
             await sendOfflineBookingWhatsApp({
                 isCompleted, isNewRider, request_id, customer_name, country_code,
-                mobile_no : mobileNo, rider_id, logPrefix: 'addOfflineRSABooking',
+                mobile_no : mobileNo, rider_id, logPrefix: 'addOfflinePODBooking',
+                templateId      : process.env.POD_WHATSAPP_TEMPLATE_ID, 
+                mediaPathEnvKey : 'POD_WHATSAPP_TEMPLATE_MEDIA_PATH'
             });
         });
 
@@ -1046,18 +999,9 @@ export const editOfflinePODBooking = asyncHandler(async (req, resp) => {
 
     // Booking not completed: no field is mandatory, but at least mobile or email is needed to identify the customer later.
     if (isBookingNotCompleted) {
-        if (!mobileNo && !email) {
+        if (!mobileNo ) {
             return resp.json({ status: 0, code: 422, message: ['mobile_no or email_id is required.'] });
         }
-        // if (email) {
-        //     const { isValid: emailValid, errors: emailErrors } = validateFields(
-        //         { email_id: email },
-        //         { email_id: ['email'] }
-        //     );
-        //     if (!emailValid) {
-        //         return resp.json({ status: 0, code: 422, message: emailErrors });
-        //     }
-        // }
     } 
     else {
         const { isValid, errors } = validateFields({
@@ -1231,11 +1175,11 @@ export const editOfflinePODBooking = asyncHandler(async (req, resp) => {
                 email,
                 emirates,
             }, connection);
-            if (riderResult.emailConflict) {
-                await rollbackTransaction(connection);
-                connection = null;
-                return resp.json({ status: 0, code: 422, message: [RIDER_EMAIL_CONFLICT_MSG] });
-            }
+            // if (riderResult.emailConflict) {
+            //     await rollbackTransaction(connection);
+            //     connection = null;
+            //     return resp.json({ status: 0, code: 422, message: [RIDER_EMAIL_CONFLICT_MSG] });
+            // }
             ({ rider_id, isNewRider } = riderResult);
 
             if (isNewRider) {
@@ -1245,24 +1189,24 @@ export const editOfflinePODBooking = asyncHandler(async (req, resp) => {
 
         const update = await updateOfflineBookingRow({
             rider_id,
-            is_booking_completed  : bookingCompleted,
-            customer_name         : savedCustomerName,
-            mobile_no             : savedMobileNo,
-            email_id              : savedEmail,
-            country_code          : savedCountryCode,
-            location_link         : location_link || null,
-            address               : toNullableText(address),
-            emirates              : savedEmirates,
-            price                 : bookingPrice,
-            jump_start_required   : jumpStart,
-            battery_level         : batteryLevel,
-            vehicle_data          : vehicleData,
-            booking_price         : bookingPrice,
-            order_status          : orderStatus,
-            payment_status        : payment_status || 'Pending',
-            mode_of_payment       : modeOfPayment,
-            rsa_id                 : driverInfo.rsa_id,
-            transaction_id         : transaction_id || null,
+            is_booking_completed      : bookingCompleted,
+            customer_name             : savedCustomerName,
+            mobile_no                 : savedMobileNo,
+            email_id                  : savedEmail,
+            country_code              : savedCountryCode,
+            location_link             : location_link || null,
+            address                   : toNullableText(address),
+            emirates                  : savedEmirates,
+            price                     : bookingPrice,
+            jump_start_required       : jumpStart,
+            battery_level             : batteryLevel,
+            vehicle_data              : vehicleData,
+            booking_price             : bookingPrice,
+            order_status              : orderStatus,
+            payment_status            : payment_status || 'Pending',
+            mode_of_payment           : modeOfPayment,
+            rsa_id                    : driverInfo.rsa_id,
+            transaction_id            : transaction_id || null,
             proof_of_transaction      : savedProof,
             service_terms_condition   : savedServiceTerms,
             booking_date              : bookingDate,
@@ -1362,9 +1306,11 @@ export const editOfflinePODBooking = asyncHandler(async (req, resp) => {
             connection = null;
 
             // WhatsApp only for newly created riders when booking is Completed (PU).
-            const { whatsapp_status, whatsapp_campaign_id } = await sendOfflineBookingWhatsApp({
+            await sendOfflineBookingWhatsApp({
                 isCompleted, isNewRider, request_id, customer_name, country_code, mobile_no : mobileNo,
-                rider_id, logPrefix: 'editOfflineRSABooking',
+                rider_id, logPrefix: 'editOfflinePODBooking',
+                templateId      : process.env.POD_WHATSAPP_TEMPLATE_ID, 
+                mediaPathEnvKey : 'POD_WHATSAPP_TEMPLATE_MEDIA_PATH'
             });
         });
         return resp.json({
@@ -1376,7 +1322,7 @@ export const editOfflinePODBooking = asyncHandler(async (req, resp) => {
         if (connection) {
             await rollbackTransaction(connection);
         }
-        console.error('[editOfflineRSABooking] error:', error);
+        console.log('[editOfflinePODBooking] error:', error);
         return resp.json({ status: 0, code: 500, message: ['Failed to update offline RSA booking.'] });
     }
 });
@@ -1399,7 +1345,7 @@ export const offlineMasterList = async (req, resp) => {
         let package_lists = [];
         if(package_data){
             const [packageLists] = await db.execute(`
-                SELECT package_id as value, package_name as label 
+                SELECT package_id as value, CONCAT(package_name, " (", ROUND(charging_capacity), " kW)") as label, price 
                 FROM portable_charger_charging_packages 
                 WHERE status = 1 AND is_deleted = 0 AND order_id IS NULL
                 ORDER BY charging_capacity ASC ` 
@@ -1438,4 +1384,48 @@ const buildVehicleBrandResponse = (vehicles) => {
     });
     return Array.from(vehicleMap.values());
 };
+
+// for Invoice 
+const parseBookingPackageData = (packageData) => {
+    if (!packageData) return null;
+    if (typeof packageData === 'object') return packageData;
+    if (typeof packageData === 'string' && packageData !== '') {
+        try {
+            return JSON.parse(packageData);
+        } catch {
+            return null;
+        }
+    }
+    return null;
+};
+const makeInvoicePriceDetails = async (packageData) => { //amount, discount, 
+    const selectedPackage = parseBookingPackageData(packageData);
  
+    let baseAmount = Number(selectedPackage?.price) || 0;
+
+    const kwConsume = Number(selectedPackage?.charging_capacity) || 25;
+    const dewaUnit  = 0.44;
+    const cpoUnit   = 0.76;
+
+    const kwDewaAmt      = kwConsume * dewaUnit;
+    const kwCpoAmt       = kwConsume * cpoUnit;
+    const deliveryCharge = baseAmount - (kwDewaAmt + kwCpoAmt);
+
+    const vatAmount  = ( baseAmount * 5 ) / 100;
+    const totalPrice = baseAmount + vatAmount;
+     
+    const priceDetails = {
+        amount          : baseAmount,
+        discount_prcnt  : 0,
+        kw_consume      : kwConsume,
+        dewa_unit_price : dewaUnit,
+        cpo_unit_price  : cpoUnit,
+        kw_dewa_amt     : kwDewaAmt,
+        kw_cpo_amt      : kwCpoAmt,
+        delivry_charge  : deliveryCharge,
+        discount_amt    : 0,
+        vat_amount      : vatAmount,
+        total_price     : totalPrice
+    };
+    return priceDetails;      
+};

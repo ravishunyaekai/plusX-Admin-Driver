@@ -704,7 +704,6 @@ export const podAreaBookingList = async (req, resp) => {
             whereField       : ['pcb.pod_id', 'pcb.status'],  
             whereValue       : [podId, 'RO']
         });
-        console.log(result.data)
         return resp.json({
             status     : 1,
             code       : 200,
@@ -714,7 +713,7 @@ export const podAreaBookingList = async (req, resp) => {
             total      : result.total,
         });
     } catch (error) {
-        console.error('Error fetching device list:', error);
+        console.log('Error fetching device list:', error);
         resp.status(500).json({ message: 'Error fetching device lists' });
     }
 };

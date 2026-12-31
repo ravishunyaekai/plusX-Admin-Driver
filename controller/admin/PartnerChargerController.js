@@ -4,6 +4,12 @@ import { mergeParam, formatDateTimeInQuery, formatDateInQuery, asyncHandler, del
 import validateFields from '../../validation.js';
 import { queryDB, getPaginatedData, insertRecord, updateRecord } from '../../dbUtils.js';
 import { tryCatchErrorHandler } from '../../middleware/errorHandler.js';
+import {
+    ensurePartnerExtendedSchema, resolveStationCountry, validateStationExtras, yesNoLabel,
+    loadValetDrivers, syncValetDrivers, deactivateValetDrivers,
+    validateChargerExtras, hasFreeAccessFields, replaceChargerSensors, enrichPartnerChargerRecord,
+    SIM_PROVIDERS,
+} from '../../utils/partnerChargerSchema.js';
 
 const TIME_LIMIT_KEYS = [
     'time_limit', 'timeLimit', 'time_limit_minutes', 'timeLimitMinutes', 'free_time_limit',
@@ -147,6 +153,7 @@ export const appendCreatedAtRangeWhere = (whereField, whereValue, whereOperator,
 
 const STATION_DETAIL_COLUMNS = `
     station_id, station_name, station_type, emirates, address, latitude, longitude,
+    country, city, postal_code, valet_charging_available, valet_service_price,
     country_code,
     invested_by, invested_by_name, remarks, agreement_document, cover_image,
     plusx_revenue_share, customer_revenue_share,
@@ -189,6 +196,8 @@ const CHARGER_DETAIL_COLUMNS = `
     iot_type, iot_device_id, ${formatDateInQuery(['iot_installation_date'])},
     connection_type, wifi_id, wifi_provider, mac_address, installed_by,
     sim_iccid, imei, charger_status, online, status,
+    per_session_kwh_limit, per_session_time_limit,
+    free_access_overstay_starts_in, free_access_overstay_charge_per_min, sim_provider, sim_number,
     ${formatDateTimeInQuery(['created_at', 'updated_at'])}
 `;
 
@@ -454,6 +463,12 @@ export const enrichPartnerStationRecord = (row) => {
             ? { operator_name: row.operated_by }
             : {}),
         ...(row.cover_image !== undefined ? { station_image: row.cover_image } : {}),
+        ...(row.country !== undefined
+            ? { country: resolveStationCountry(row.country, row.emirates), state_emirate: row.emirates }
+            : {}),
+        ...(row.valet_charging_available !== undefined
+            ? { valet_charging_available: yesNoLabel(row.valet_charging_available) }
+            : {}),
     };
 };
 
@@ -767,7 +782,7 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
     requireField(fields.station_name, 'Station Name');
     requireField(fields.station_type, 'Station Type');
     requireField(fields.address, 'Address');
-    requireField(fields.emirates, 'Emirates');
+    requireField(fields.emirates, 'State / Emirate');
 
     const lat = parseStationCoord(fields.latitude, 'lat');
     const lng = parseStationCoord(fields.longitude, 'lng');
@@ -828,9 +843,13 @@ const validatePartnerStationForm = (fields, { isEdit = false } = {}) => {
         errors.push(...operatingValidation.errors);
     }
 
+    const extras = validateStationExtras(fields._rawBody ?? {});
+    errors.push(...extras.errors);
+
     return {
         isValid: errors.length === 0,
         errors,
+        extras,
         latitude: lat.num,
         longitude: lng.num,
         operating_hours: operatingValidation.storage,
@@ -881,6 +900,7 @@ const parsePartnerChargerBody = (body) => ({
     wifi_provider: String(body.wifi_provider ?? '').trim() || null,
     mac_address: String(body.mac_address ?? '').trim() || null,
     installed_by: String(body.installed_by ?? '').trim() || null,
+    _rawBody: body,
     charger_status: normalizeChargerStatus(
         body.charger_status ?? body.admin_status ?? body.initial_administrative_status ?? ''
     ) || 'Available',
@@ -983,8 +1003,23 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         return { empty: false, valid: true, num };
     };
 
-    const overstayCharge = parseOptionalNumber(fields.overstay_charge_per_min, 'Overstay Charge per Min');
-    const overstayStart = parseOptionalNumber(fields.overstay_starts_in, 'Overstay Starts In');
+    const rawBody = fields._rawBody ?? {};
+    const withFreeAccess = hasFreeAccessFields(rawBody);
+    const extras = validateChargerExtras(rawBody, String(fields.charging_type || '').trim(), fields.connection_type);
+    errors.push(...extras.errors);
+
+    // Paid chargers have no separate overstay, so the free access overstay is enforced.
+    const overstayFromFreeAccess = withFreeAccess && fields.charging_type === 'Paid';
+    const overstayCharge = overstayFromFreeAccess
+        ? { empty: false, valid: true, num: extras.columns.free_access_overstay_charge_per_min }
+        : parseOptionalNumber(fields.overstay_charge_per_min, 'Overstay Charge per Min');
+    const overstayStart = overstayFromFreeAccess
+        ? { empty: false, valid: true, num: extras.columns.free_access_overstay_starts_in }
+        : parseOptionalNumber(fields.overstay_starts_in, 'Overstay Starts In');
+    if (!withFreeAccess && fields.charging_type === 'Paid') {
+        extras.columns.free_access_overstay_charge_per_min = overstayCharge.num;
+        extras.columns.free_access_overstay_starts_in = overstayStart.num;
+    }
     if (overstayCharge.empty) errors.push('Overstay Charge per Min is required.');
     if (overstayStart.empty) errors.push('Overstay Starts In is required.');
 
@@ -1029,9 +1064,11 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
         return { empty: false, valid: true, num };
     };
 
+    // Free access session limits apply to both charging types.
+    const storesFreeLimits = chargingType === 'Free' || withFreeAccess;
     let time_limit = null;
     let kw_limit = null;
-    if (chargingType === 'Free') {
+    if (storesFreeLimits) {
         const parsedTime = parseFreeLimit(fields.time_limit, 'Time Limit');
         const parsedKw = parseFreeLimit(fields.kw_limit, 'kW Limit');
         if (parsedTime.valid) time_limit = parsedTime.num;
@@ -1047,14 +1084,16 @@ const validatePartnerChargerForm = (fields, { isEdit = false } = {}) => {
     return {
         isValid: errors.length === 0,
         errors,
+        extras,
+        storesFreeLimits,
         rated_power_kw: Number.isFinite(rated_power_kw) ? rated_power_kw : null,
         max_output_voltage_v: Number.isFinite(max_output_voltage_v) ? max_output_voltage_v : null,
         connector_count: Number.isInteger(connector_count) ? connector_count : null,
         installation_date: installation.sqlDate,
         unit_price: chargingType === 'Paid' ? unit_price : null,
         charging_type: chargingType || 'Free',
-        time_limit: chargingType === 'Free' ? time_limit : null,
-        kw_limit: chargingType === 'Free' ? kw_limit : null,
+        time_limit: storesFreeLimits ? time_limit : null,
+        kw_limit: storesFreeLimits ? kw_limit : null,
         overstay_charge_per_min: overstayCharge.valid ? overstayCharge.num : null,
         overstay_starts_in: overstayStart.valid ? overstayStart.num : null,
         latitude: lat.valid ? lat.num : null,
@@ -1070,6 +1109,7 @@ const chargerEnumPayload = () => ({
     chargingTypes: CHARGING_TYPES,
     chargingModes: CHARGING_MODES,
     chargerStatuses: CHARGER_STATUSES,
+    simProviders: SIM_PROVIDERS,
     /** @deprecated use chargerStatuses */
     initialAdministrativeStatuses: CHARGER_STATUSES,
 });
@@ -1256,6 +1296,7 @@ export const partnerChargersDashboard = asyncHandler(async (req, resp) => {
 
 export const partnerStationList = async (req, resp) => {
     try {
+        await ensurePartnerExtendedSchema();
         const {
             page_no = 1,
             search_text = '',
@@ -1287,6 +1328,7 @@ export const partnerStationList = async (req, resp) => {
         const params = {
             tableName: ' partner_charging_stations AS ps',
             columns: `ps.station_id, ps.station_name, ps.station_type, ps.emirates, ps.country_code,
+                ps.country, ps.city, ps.postal_code,
                 ps.station_status, ps.show_on_public_list, ps.invested_by, ps.invested_by_name,
                 (SELECT COUNT(*) FROM partner_chargers AS pc
                     WHERE pc.station_id = ps.station_id AND pc.status = 1) AS charger_count`,
@@ -1294,8 +1336,8 @@ export const partnerStationList = async (req, resp) => {
             sortOrder: 'DESC',
             page_no,
             limit: 10,
-            liveSearchFields: ['ps.station_id', 'ps.station_name', 'ps.emirates'],
-            liveSearchTexts: [search_text, search_text, search_text],
+            liveSearchFields: ['ps.station_id', 'ps.station_name', 'ps.emirates', 'ps.city', 'ps.country'],
+            liveSearchTexts: [search_text, search_text, search_text, search_text, search_text],
             whereField,
             whereValue,
             whereOperator,
@@ -1304,6 +1346,8 @@ export const partnerStationList = async (req, resp) => {
         const data = (result.data || []).map((row) => ({
             ...row,
             show_on_public_list: formatShowOnPublicList(row.show_on_public_list),
+            country: resolveStationCountry(row.country, row.emirates),
+            state_emirate: row.emirates,
         }));
         return resp.json({
             status: 1,
@@ -1320,6 +1364,7 @@ export const partnerStationList = async (req, resp) => {
 };
 
 export const partnerStationFormData = asyncHandler(async (req, resp) => {
+    await ensurePartnerExtendedSchema();
     const { station_id } = mergeParam(req);
     const payload = { ...stationEnumPayload(), stations: await activeStationsForDropdown() };
 
@@ -1334,6 +1379,7 @@ export const partnerStationFormData = asyncHandler(async (req, resp) => {
         const gallery = await stationGalleryPayload(station_id);
         payload.stationData = {
             ...enrichPartnerStationRecord(station),
+            valet_drivers: await loadValetDrivers(station_id),
             gallery_data: gallery.gallery_data,
             gallery_id: gallery.gallery_id,
         };
@@ -1346,6 +1392,7 @@ export const partnerStationFormData = asyncHandler(async (req, resp) => {
 });
 
 export const partnerStationDetail = asyncHandler(async (req, resp) => {
+    await ensurePartnerExtendedSchema();
     const { station_id } = mergeParam(req);
     const { isValid, errors } = validateFields(mergeParam(req), { station_id: ['required'] });
     if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
@@ -1359,11 +1406,29 @@ export const partnerStationDetail = asyncHandler(async (req, resp) => {
     );
     if (!station) return resp.json({ status: 0, code: 404, message: ['Station not found.'] });
 
+    const now = moment();
+    const monthRange = dashboardPeriodRange(now.clone().startOf('month'), now.clone().endOf('month'));
+    const [revenueRow, valetDrivers] = await Promise.all([
+        queryDB(
+            `SELECT COALESCE(SUM(s.subtotal), 0) AS revenue
+             FROM partner_charger_charging_session AS s
+             INNER JOIN partner_chargers AS pc ON pc.charger_id = s.charger_id
+             WHERE pc.station_id = ? AND s.status = 'C'
+               AND s.created_at >= ? AND s.created_at <= ?`,
+            [station_id, monthRange.start, monthRange.end]
+        ),
+        loadValetDrivers(station_id),
+    ]);
+
     return resp.json({
         status: 1,
         code: 200,
         message: ['Station details fetched successfully!'],
-        data: enrichPartnerStationRecord(station),
+        data: {
+            ...enrichPartnerStationRecord(station),
+            current_month_revenue: dashboardMoney(revenueRow?.revenue),
+            valet_drivers: valetDrivers,
+        },
         ...(await stationGalleryPayload(station_id)),
         ...stationEnumPayload(),
     });
@@ -1371,6 +1436,7 @@ export const partnerStationDetail = asyncHandler(async (req, resp) => {
 
 export const partnerStationAdd = asyncHandler(async (req, resp) => {
     try {
+        await ensurePartnerExtendedSchema();
         const body = mergeParam(req);
         const fields = parsePartnerStationBody(body);
         const validation = validatePartnerStationForm(fields, { isEdit: false });
@@ -1413,6 +1479,7 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
                 'plusx_revenue_share', 'customer_revenue_share', 'show_on_public_list',
                 'operated_by', 'amenities', 'description', 'available_for',
                 'parking_free', 'parking_fee_per_hour',
+                ...Object.keys(validation.extras.columns),
             ],
             [
                 station_id,
@@ -1439,12 +1506,15 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
                 available_for,
                 parking_free,
                 parking_fee_per_hour,
+                ...Object.values(validation.extras.columns),
             ]
         );
 
         if (insert.affectedRows === 0) {
             return resp.json({ status: 0, code: 500, message: ['Failed to add station. Please try again.'] });
         }
+
+        if (validation.extras.drivers) await syncValetDrivers(station_id, validation.extras.drivers);
 
         const savedCover = resolveStationCoverImage(req, body) || galleryFilenames(req)[0] || null;
         await insertStationGallery(
@@ -1466,6 +1536,7 @@ export const partnerStationAdd = asyncHandler(async (req, resp) => {
 
 export const partnerStationEdit = asyncHandler(async (req, resp) => {
     try {
+        await ensurePartnerExtendedSchema();
         const body = mergeParam(req);
         const fields = parsePartnerStationBody(body);
         const validation = validatePartnerStationForm(fields, { isEdit: true });
@@ -1522,12 +1593,19 @@ export const partnerStationEdit = asyncHandler(async (req, resp) => {
             parking_free,
             parking_fee_per_hour,
             cover_image: newCover,
+            ...validation.extras.columns,
         };
 
         const agreement = resolveAgreementDocument(req, body);
         if (agreement !== undefined) updates.agreement_document = agreement;
 
         await updateRecord('partner_charging_stations', updates, ['station_id'], [station_id]);
+        if (validation.extras.drivers) {
+            await syncValetDrivers(station_id, validation.extras.drivers);
+        } else if (validation.extras.columns.valet_charging_available === 0) {
+            // Keep driver history when valet charging is switched off.
+            await deactivateValetDrivers(station_id);
+        }
         await syncStationGalleryOnEdit({
             stationId: station_id,
             body,
@@ -1583,6 +1661,7 @@ export const allPartnerStationList = asyncHandler(async (req, resp) => {
 export const partnerChargerList = async (req, resp) => {
     try {
         await ensurePartnerChargerLimitColumns();
+        await ensurePartnerExtendedSchema();
         const {
             page_no = 1,
             search_text = '',
@@ -1617,7 +1696,8 @@ export const partnerChargerList = async (req, resp) => {
             joinTable: ' partner_charging_stations AS ps',
             joinCondition: 'pc.station_id = ps.station_id AND ps.status = 1',
             columns: `pc.charger_id, ps.station_name, pc.station_id, pc.charging_type, pc.unit_price,
-                pc.time_limit, pc.kw_limit,
+                pc.time_limit, pc.kw_limit, pc.charging_mode,
+                pc.per_session_kwh_limit, pc.per_session_time_limit,
                 pc.charger_type, pc.rated_power_kw, pc.connector_type, pc.connector_count,
                 pc.charger_status, pc.charger_status AS status, pc.online`,
             sortColumn: 'pc.id',
@@ -1647,6 +1727,7 @@ export const partnerChargerList = async (req, resp) => {
 
 export const partnerChargerFormData = asyncHandler(async (req, resp) => {
     await ensurePartnerChargerLimitColumns();
+    await ensurePartnerExtendedSchema();
     const { charger_id } = mergeParam(req);
     const payload = {
         ...chargerEnumPayload(),
@@ -1661,7 +1742,7 @@ export const partnerChargerFormData = asyncHandler(async (req, resp) => {
         if (!charger) {
             return resp.json({ status: 0, code: 404, message: ['Charger not found.'] });
         }
-        payload.chargerData = charger;
+        payload.chargerData = await enrichPartnerChargerRecord(charger);
     }
 
     return resp.json({ status: 1, code: 200, message: ['Charger form data fetched successfully!'], data: payload });
@@ -1669,6 +1750,7 @@ export const partnerChargerFormData = asyncHandler(async (req, resp) => {
 
 export const partnerChargerDetail = asyncHandler(async (req, resp) => {
     await ensurePartnerChargerLimitColumns();
+    await ensurePartnerExtendedSchema();
     const { charger_id } = mergeParam(req);
     const { isValid, errors } = validateFields(mergeParam(req), { charger_id: ['required'] });
     if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
@@ -1683,6 +1765,9 @@ export const partnerChargerDetail = asyncHandler(async (req, resp) => {
             pc.iot_type, pc.iot_device_id, ${formatDateInQuery(['pc.iot_installation_date'])},
             pc.connection_type, pc.wifi_id, pc.wifi_provider, pc.mac_address, pc.installed_by,
             pc.sim_iccid, pc.imei, pc.charger_status, pc.online, pc.status,
+            pc.per_session_kwh_limit, pc.per_session_time_limit,
+            pc.free_access_overstay_starts_in, pc.free_access_overstay_charge_per_min,
+            pc.sim_provider, pc.sim_number,
             ${formatDateTimeInQuery(['pc.created_at', 'pc.updated_at'])}
          FROM partner_chargers AS pc
          LEFT JOIN partner_charging_stations AS ps ON ps.station_id = pc.station_id AND ps.status = 1
@@ -1695,14 +1780,20 @@ export const partnerChargerDetail = asyncHandler(async (req, resp) => {
         status: 1,
         code: 200,
         message: ['Charger details fetched successfully!'],
-        data: charger,
+        data: await enrichPartnerChargerRecord(charger),
         ...chargerEnumPayload(),
     });
 });
 
+const insertChargerRecord = (extras, table, columns, values) => {
+    const record = { ...Object.fromEntries(columns.map((column, i) => [column, values[i]])), ...extras };
+    return insertRecord(table, Object.keys(record), Object.values(record));
+};
+
 export const partnerChargerAdd = asyncHandler(async (req, resp) => {
     try {
         await ensurePartnerChargerLimitColumns();
+        await ensurePartnerExtendedSchema();
         const body = mergeParam(req);
         const fields = parsePartnerChargerBody(body);
         const validation = validatePartnerChargerForm(fields, { isEdit: false });
@@ -1751,7 +1842,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             return resp.json({ status: 0, code: 422, message: ['Charger ID already exists.'] });
         }
 
-        const insert = await insertRecord(
+        const insert = await insertChargerRecord(
+            validation.extras.columns,
             'partner_chargers',
             [
                 'charger_id', 'station_id', 'rated_power_kw', 'charging_type', 'unit_price',
@@ -1804,6 +1896,8 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
             return resp.json({ status: 0, code: 500, message: ['Failed to add charger. Please try again.'] });
         }
 
+        if (validation.extras.sensors) await replaceChargerSensors(charger_id, validation.extras.sensors);
+
         return resp.json({
             status: 1,
             code: 200,
@@ -1819,6 +1913,7 @@ export const partnerChargerAdd = asyncHandler(async (req, resp) => {
 export const partnerChargerEdit = asyncHandler(async (req, resp) => {
     try {
         await ensurePartnerChargerLimitColumns();
+        await ensurePartnerExtendedSchema();
         const body = mergeParam(req);
         const fields = parsePartnerChargerBody(body);
         const validation = validatePartnerChargerForm(fields, { isEdit: true });
@@ -1871,10 +1966,10 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
 
         if (!(await assertStationExists(station_id, resp))) return;
 
-        const resolvedTimeLimit = charging_type === 'Free'
+        const resolvedTimeLimit = validation.storesFreeLimits
             ? (fields._time_limit_present ? time_limit : (exists.time_limit ?? null))
             : null;
-        const resolvedKwLimit = charging_type === 'Free'
+        const resolvedKwLimit = validation.storesFreeLimits
             ? (fields._kw_limit_present ? kw_limit : (exists.kw_limit ?? null))
             : null;
 
@@ -1910,9 +2005,11 @@ export const partnerChargerEdit = asyncHandler(async (req, resp) => {
             wifi_provider,
             mac_address,
             installed_by,
+            ...validation.extras.columns,
         };
 
         await updateRecord('partner_chargers', updates, ['charger_id'], [charger_id]);
+        if (validation.extras.sensors) await replaceChargerSensors(charger_id, validation.extras.sensors);
 
         return resp.json({ status: 1, code: 200, message: ['Charger updated successfully!'] });
     } catch (error) {

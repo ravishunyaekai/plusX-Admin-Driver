@@ -57,6 +57,11 @@ import {
 import {
     partnerChargerSessionList, partnerChargerSessionDetail, partnerChargerAlertList, partnerChargerAlertDetail, partnerChargerAlertUpdate
 } from '../controller/admin/PartnerChargerSessionController.js';
+
+import {
+    partnerMaintenanceList, partnerMaintenanceDetail, partnerMaintenanceAdd, partnerMaintenanceEdit,
+    partnerValetDriverList, partnerValetDriverStatus
+} from '../controller/admin/PartnerChargerMaintenanceController.js';
  
 import {
     partnerCustomerFormData,
@@ -353,6 +358,12 @@ const adminRoutes = [
     { method: 'post', path: '/partner-charger-add',       handler: partnerChargerAdd },
     { method: 'post', path: '/partner-charger-edit',      handler: partnerChargerEdit },
     { method: 'post', path: '/partner-chargers-by-station', handler: partnerChargersByStation },
+    { method: 'post', path: '/partner-maintenance-list',    handler: partnerMaintenanceList },
+    { method: 'post', path: '/partner-maintenance-details', handler: partnerMaintenanceDetail },
+    { method: 'post', path: '/partner-maintenance-add',     handler: partnerMaintenanceAdd },
+    { method: 'post', path: '/partner-maintenance-edit',    handler: partnerMaintenanceEdit },
+    { method: 'post', path: '/partner-valet-driver-list',   handler: partnerValetDriverList },
+    { method: 'post', path: '/partner-valet-driver-status', handler: partnerValetDriverStatus },
     { method: 'post', path: '/partner-client-list',      handler: partnerClientList },
     { method: 'post', path: '/partner-client-details',   handler: partnerClientDetail },
     { method: 'post', path: '/partner-client-add',       handler: partnerClientAdd },

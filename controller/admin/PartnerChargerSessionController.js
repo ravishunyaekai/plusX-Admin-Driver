@@ -5,6 +5,7 @@ import { queryDB } from '../../dbUtils.js';
 import { tryCatchErrorHandler } from '../../middleware/errorHandler.js';
 import moment from 'moment';
 import { resolvePartnerListCreatedAtRange } from './PartnerChargerController.js';
+import { ensurePartnerExtendedSchema } from '../../utils/partnerChargerSchema.js';
 
 const SESSION_ALERT_ERROR_PREDICATE = `sh.error_code IS NOT NULL AND TRIM(sh.error_code) <> ''`;
 
@@ -210,6 +211,67 @@ export const latestStatusJoin = `
     ) AS ls ON ls.charger_id = g.charger_id AND ls.session_id = g.session_id
 `;
 
+const roundTo = (value, digits) => {
+    const num = Number(value);
+    if (value === null || value === undefined || !Number.isFinite(num)) return null;
+    const factor = 10 ** digits;
+    return Math.round(num * factor) / factor;
+};
+
+const readSnapshotName = (data) => {
+    try {
+        const snapshot = typeof data === 'string' ? JSON.parse(data) : data;
+        return String(snapshot?.customer_name ?? '').trim();
+    } catch {
+        return '';
+    }
+};
+
+/** Customer, energy and billing for IoT sessions, keyed by "charger_id|session_id". */
+const loadSessionBilling = async (rows) => {
+    const billing = new Map();
+    if (!rows.length) return billing;
+
+    await ensurePartnerExtendedSchema();
+    const [sessions] = await db.query(
+        `SELECT s.charger_id, s.source_session_id, s.booking_id, s.customer_id, s.rider_id,
+            s.customer_data, s.total_consumption, s.valet_amount, s.subtotal, c.customer_name
+         FROM partner_charger_charging_session AS s
+         LEFT JOIN partner_charger_customers AS c ON c.customer_id = s.customer_id
+         WHERE (s.charger_id, s.source_session_id) IN (?)`,
+        [rows.map((row) => [row.charger_id, row.session_id])]
+    );
+
+    const missingRiderIds = [...new Set(sessions
+        .filter((s) => !s.customer_name && !readSnapshotName(s.customer_data) && s.rider_id)
+        .map((s) => s.rider_id))];
+    const riderNames = new Map();
+    if (missingRiderIds.length) {
+        const [riders] = await db.query(
+            'SELECT rider_id, rider_name FROM riders WHERE rider_id IN (?)', [missingRiderIds]
+        );
+        riders.forEach((r) => riderNames.set(String(r.rider_id), r.rider_name));
+    }
+
+    sessions.forEach((s) => {
+        billing.set(`${s.charger_id}|${s.source_session_id}`, {
+            booking_id: s.booking_id,
+            customer_id: s.customer_id || null,
+            customer_name: s.customer_name || readSnapshotName(s.customer_data)
+                || riderNames.get(String(s.rider_id)) || null,
+            energy_kwh: roundTo(s.total_consumption, 3),
+            valet_amount: roundTo(s.valet_amount, 2),
+            amount: roundTo(s.subtotal, 2),
+        });
+    });
+    return billing;
+};
+
+const EMPTY_SESSION_BILLING = {
+    booking_id: null, customer_id: null, customer_name: null,
+    energy_kwh: null, valet_amount: null, amount: null,
+};
+
 export const partnerChargerSessionList = asyncHandler(async (req, resp) => {
     try {
         const {
@@ -232,8 +294,15 @@ export const partnerChargerSessionList = asyncHandler(async (req, resp) => {
                 g.charger_id LIKE ? OR g.session_id LIKE ? OR CONCAT('S-', g.session_id) LIKE ?
                 OR g.station_id LIKE ? OR g.station_name LIKE ?
                 OR CONCAT(IFNULL(g.station_id, ''), ' — ', IFNULL(g.station_name, '')) LIKE ?
+                OR EXISTS (
+                    SELECT 1 FROM partner_charger_charging_session AS bs
+                    LEFT JOIN partner_charger_customers AS bc ON bc.customer_id = bs.customer_id
+                    WHERE bs.charger_id = g.charger_id AND bs.source_session_id = g.session_id
+                      AND (bc.customer_name LIKE ?
+                        OR JSON_UNQUOTE(JSON_EXTRACT(bs.customer_data, '$.customer_name')) LIKE ?)
+                )
             )`;
-            params.push(like, like, like, like, like, like);
+            params.push(like, like, like, like, like, like, like, like);
         }
         if (station_id) {
             where += ' AND g.station_id = ?';
@@ -281,8 +350,11 @@ export const partnerChargerSessionList = asyncHandler(async (req, resp) => {
         `;
         const [rows] = await db.execute(listSql, params);
 
+        const billing = await loadSessionBilling(rows);
+
         const data = rows.map((row) => ({
             ...row,
+            ...(billing.get(`${row.charger_id}|${row.session_id}`) || EMPTY_SESSION_BILLING),
             user: sessionUserLabel(row.station_id, row.station_name),
             duration: formatDurationSeconds(row.duration_seconds),
         }));
@@ -382,11 +454,15 @@ export const partnerChargerSessionDetail = asyncHandler(async (req, resp) => {
             ? moment(summary.end_time_raw).format('YYYY-MM-DD HH:mm:ss')
             : null;
 
+        const billing = (await loadSessionBilling([summary]))
+            .get(`${summary.charger_id}|${summary.session_id}`) || EMPTY_SESSION_BILLING;
+
         return resp.json({
             status: 1,
             code: 200,
             message: ['Session details fetched successfully!'],
             data: {
+                ...billing,
                 charger_id: summary.charger_id,
                 session_id: summary.session_id,
                 display_session_id: summary.display_session_id,

@@ -32,17 +32,28 @@ function adminCanSeeModule(access, moduleKey) {
 export const getDashboardData = async (req, resp) => {
     try {
         const access        = req.adminAccess;
-        const today         = new Date();
-        const formattedDate = `${today.getFullYear()}-${(today.getMonth() + 1).toString().padStart(2, '0')}-${today.getDate().toString().padStart(2, '0')}`;
+        // const today         = new Date();
+        // const formattedDate = `${today.getFullYear()}-${(today.getMonth() + 1).toString().padStart(2, '0')}-${today.getDate().toString().padStart(2, '0')}`;
         
-        const givenDateTime    = formattedDate+' 00:00:01'; // Replace with your datetime string
-        const modifiedDateTime = moment(givenDateTime).subtract(4, 'hours'); // Subtract 4 hours
-        const currentDate      = modifiedDateTime.format('YYYY-MM-DD HH:mm:ss');
-        
+        // const givenDateTime    = formattedDate+' 00:00:01'; // Replace with your datetime string
+        // const modifiedDateTime = moment(givenDateTime).subtract(4, 'hours'); // Subtract 4 hours
+        // const currentDate1      = modifiedDateTime.format('YYYY-MM-DD HH:mm:ss');
+
+        const currentDateClone = moment().startOf('day').add(1, 'second').subtract(4, 'hours');
+
+        // DateTime format
+        const currentDate = currentDateClone.format('YYYY-MM-DD HH:mm:ss');
+
+        // Date only
+        const formattedDate = currentDateClone.format('YYYY-MM-DD');
+
         const [counts] = await db.execute(`SELECT 
-            (SELECT COUNT(*) FROM riders WHERE created_at >= "${currentDate}") AS total_rider,
+            (SELECT COUNT(*) FROM riders WHERE created_at >= "${currentDate}" AND added_from != 'Rsa Offline') AS total_rider,
             (SELECT COUNT(*) FROM rsa) AS total_rsa,
-            (SELECT COUNT(*) FROM portable_charger_booking WHERE created_at >= "${currentDate}" and status != "PNR") AS total_charger_booking,
+            (
+                (SELECT COUNT(*) FROM portable_charger_booking WHERE created_at >= "${currentDate}" and status != "PNR")
+                + (SELECT COUNT(*) FROM portable_charger_offline_booking WHERE booking_date >= "${formattedDate}" and order_status = "PU")
+            ) AS total_charger_booking,
             (SELECT COUNT(*) FROM charging_service WHERE created_at >= "${currentDate}" and order_status != "PNR") AS total_charging_service,
             (
                 (SELECT COUNT(*) FROM road_assistance WHERE created_at >= "${currentDate}" and order_status != "PNR")
@@ -152,7 +163,7 @@ export const riderList = async (req, resp) => {
             liveSearchFields : ['rider_name', 'rider_id', 'rider_email', 'rider_mobile',],
             liveSearchTexts  : [search_text, search_text, search_text, search_text,],
             whereField       : ['added_from'],
-            whereValue       : [['Android', 'iOS', 'Admin']],
+            whereValue       : [ [ 'Android', 'iOS', 'Admin' ] ],
             whereOperator    : ['IN']
         };
         if (start_date && end_date) {

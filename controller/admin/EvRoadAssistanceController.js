@@ -353,7 +353,6 @@ const findOrCreateRiderByMobile = async ({ mobile, country_code, customer_name, 
         if (!insert?.insertId) {
             throw new Error('Failed to create rider for offline booking');
         }
-
         const riderId = 'ER' + String(insert.insertId).padStart(4, '0');
         await updateRecord('riders', { rider_id: riderId }, ['id'], [insert.insertId], connection);
         return { rider_id: riderId, isNewRider: true };
@@ -631,7 +630,6 @@ export const bookingData = asyncHandler(async (req, resp) => {
 
         if (!request_id) return resp.json({ status: 0, code: 400, message: ['Booking ID is required.'] });
         
-         
         // 1. Fetch online booking
         const booking = await queryDB(`
             SELECT
@@ -888,7 +886,6 @@ export const offlineRSARiderLookup = asyncHandler(async (req, resp) => {
             data    : null,
         });
     }
-
     return resp.json({
         status  : 1,
         code    : 200,
@@ -1619,7 +1616,7 @@ export const evRoadAssistanceCancelBooking = asyncHandler(async (req, resp) => {
     return resp.json({ status: 1, code:200, message: "Booking has been cancelled successfully!."});
 });
 
-// Roadside assistance invoices.
+// Roadside assistance invoices.  
 export const invoiceList = asyncHandler(async (req, resp) => {
     const { page_no, search_text,start_date, end_date } = req.body;
 
@@ -1637,26 +1634,26 @@ export const invoiceList = asyncHandler(async (req, resp) => {
         whereOperators.push('>=', '<=');
     }
     // Online and offline invoices live in separate tables but are shown as one list.
+    // invoice_date, invoice_id, riderDetails, amount, payment_status
+    // CONCAT(rs.name, ",", rs.country_code, "-", rs.contact_no) AS riderDetails
+    // CONCAT(rob.customer_name, ",", rob.mobile_no)  AS riderDetails
     const combinedInvoices = `(
         SELECT
-            rai.invoice_id, rai.request_id, rai.payment_status, rai.invoice_date, rai.currency,
-            rai.amount, rai.created_at, 'Online' AS booking_source,
-            (SELECT CONCAT(rs.name, ",", rs.country_code, "-", rs.contact_no)
-                FROM road_assistance AS rs WHERE rs.request_id = rai.request_id LIMIT 1) AS riderDetails
+            rai.invoice_id, rai.payment_status, rai.invoice_date, rai.amount, rs.name as customer_name,
+            rai.created_at
         FROM road_assistance_invoice AS rai
+        LEFT JOIN road_assistance AS rs ON rs.request_id = rai.request_id
         UNION ALL
         SELECT
-            roi.invoice_id, roi.request_id, roi.payment_status, roi.invoice_date, 'aed' AS currency,
-            ROUND(roi.amount * 100, 0) AS amount, roi.created_at, 'Offline' AS booking_source,
-            (SELECT CONCAT(rob.customer_name, ",", rob.mobile_no)
-                FROM ${RSA_OFFLINE_BOOKING_TABLE} AS rob WHERE rob.request_id = roi.request_id LIMIT 1) AS riderDetails
+            roi.invoice_id, roi.payment_status, roi.invoice_date,
+            ROUND(roi.amount * 100, 0) AS amount, rob.customer_name, roi.created_at
         FROM ${RSA_OFFLINE_INVOICE_TABLE} AS roi
+        LEFT JOIN ${RSA_OFFLINE_BOOKING_TABLE} AS rob ON rob.request_id = roi.request_id
     ) AS invoices`;
 
     const result = await getPaginatedData({
         tableName : combinedInvoices,
-        columns   : `invoice_id, request_id, booking_source, payment_status, invoice_date, currency,
-            ROUND(amount/100, 2) AS amount, riderDetails`,
+        columns   : `invoice_id, payment_status, invoice_date, ROUND(amount/100, 2) AS amount, customer_name, created_at`,
         sortColumn : 'created_at',
         sortOrder  : 'DESC',
         page_no,
@@ -1677,64 +1674,79 @@ export const invoiceList = asyncHandler(async (req, resp) => {
     });    
 });
 
-export const invoiceData = async (req, resp) => {
+export const invoiceData = asyncHandler(async (req, resp) => {
     const { invoice_id } = req.body;
-    const { isValid, errors } = validateFields(req.body, { invoice_id: ["required"] });
-    if (!isValid) return resp.json({ status: 0, code: 422, message: errors });
 
-    // Offline invoices are numbered RAINV-## and live in their own table.
+    // Validate request
+    const { isValid, errors } = validateFields(req.body, { invoice_id: ["required"] });
+
+    if (!isValid) {
+        return resp.json({ status: 0, code: 422, message: errors });
+    }
+    // Identify invoice source
     const isOffline = /^RAINV-/i.test(invoice_id);
 
-    let data;
+    // Fetch invoice details
+    const data = await queryDB(
+        isOffline
+            ? `
+                SELECT
+                    pci.invoice_id, pci.invoice_date, 'aed' AS currency, rs.customer_name AS name,
+                    rs.request_id, rs.battery_level AS current_percent,
+                    rs.price AS booking_amount, rs.booking_price
+                FROM ${RSA_OFFLINE_INVOICE_TABLE} AS pci
+                LEFT JOIN ${RSA_OFFLINE_BOOKING_TABLE} AS rs ON rs.request_id = pci.request_id
+                WHERE pci.invoice_id = ?
+                LIMIT 1
+            `
+            : `
+                SELECT
+                    pci.invoice_id, pci.invoice_date, COALESCE(NULLIF(pci.currency, 'null'), 'aed') AS currency,
+                    rs.name, rs.request_id, rs.current_percent, pci.price_details
+                FROM road_assistance_invoice AS pci
+                LEFT JOIN road_assistance AS rs
+                    ON rs.request_id = pci.request_id
+                WHERE pci.invoice_id = ?
+                LIMIT 1
+            `,
+        [invoice_id]
+    );
+    // Invoice not found
+    if (!data) {
+        return resp.json({ status: 0, code: 404, message: ["Invoice not found!"] });
+    }
+    // Common invoice properties
+    data.booking_source = isOffline ? "Offline" : "Online";
+
     if (isOffline) {
-        data = await queryDB(`
-            SELECT
-                pci.invoice_id, pci.invoice_date, 'aed' AS currency,
-                rs.customer_name AS name, rs.request_id, rs.battery_level AS current_percent,
-                rs.price AS booking_amount, rs.booking_price
-            FROM ${RSA_OFFLINE_INVOICE_TABLE} AS pci
-            LEFT JOIN ${RSA_OFFLINE_BOOKING_TABLE} AS rs ON rs.request_id = pci.request_id
-            WHERE pci.invoice_id = ?
-        `, [invoice_id]);
 
-        if (!data) return resp.json({ status: 0, code: 404, message: ["Invoice not found!"] });
+        data.servicePrice = Number( data.booking_amount ?? data.booking_price ?? 0 );;
+        data.dis_price    = 0;
+        data.t_vat_amt    = 0;
+        data.price        = Number( data.booking_price ?? data.booking_amount ?? 0 );
 
-        data.booking_source = 'Offline';
-        data.servicePrice   = Number(data.booking_amount ?? data.booking_price ?? 0);
-        data.dis_price      = 0;
-        data.t_vat_amt      = 0;
-        data.price          = Number(data.booking_price ?? data.booking_amount ?? 0);
-        data.price_details  = {};
     } else {
-        data = await queryDB(`
-            SELECT
-                invoice_id, invoice_date, currency,
-                rs.name, rs.request_id, rs.current_percent, price_details
-            FROM road_assistance_invoice AS pci
-            LEFT JOIN road_assistance AS rs ON rs.request_id = pci.request_id
-            WHERE pci.invoice_id = ?
-        `, [invoice_id]);
-
-        if (!data) return resp.json({ status: 0, code: 404, message: ["Invoice not found!"] });
-
         const priceDetails = parsePriceDetails(data.price_details);
 
-        data.currency       = data.currency == "null" || data.currency == null ? 'aed' : data.currency;
-        data.booking_source = 'Online';
-        data.servicePrice   = priceDetails.amount ?? 0;
-        data.dis_price      = priceDetails.discount_amt ?? 0;
-        data.t_vat_amt      = priceDetails.vat_amount ?? 0;
-        data.price          = priceDetails.total_price ?? 0;
-        data.price_details  = {};
+        data.servicePrice = Number(priceDetails.amount ?? 0);
+        data.dis_price    = Number(priceDetails.discount_amt ?? 0);
+        data.t_vat_amt    = Number(priceDetails.vat_amount ?? 0);
+        data.price        = Number(priceDetails.total_price ?? 0);
     }
+    // Remove internal fields
+    delete data.price_details;
+    delete data.booking_amount;
+    delete data.booking_price;
+
+    data.price_details = {};
 
     return resp.json({
-        message : ["Ev Roadside Assistance Invoice Details fetched successfully!"],
-        data    : data,
-        status  : 1,
-        code    : 200,
+        message: ["EV Roadside Assistance Invoice Details fetched successfully!"],
+        data,
+        status: 1,
+        code: 200
     });
-};
+});
 
 export const rsaAssignBooking = async (req, resp) => {
     const params = mergeParam(req);
@@ -1884,8 +1896,7 @@ export const evRoadAssistanceVanList = asyncHandler(async (req, resp) => {
     if (booking_id) {
         try {
             const booking = await queryDB(
-                `SELECT van_id FROM road_assistance WHERE request_id = ? LIMIT 1`,
-                [booking_id]
+                `SELECT van_id FROM road_assistance WHERE request_id = ? LIMIT 1`, [booking_id]
             );
             selected_van_id = String(booking?.van_id ?? '').trim() || null;
         } catch (error) {
